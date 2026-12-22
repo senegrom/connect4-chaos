@@ -26,6 +26,15 @@ cp -R \
   manifest.json cross-origin-isolation-worker.js \
   src assets icons "$site/"
 
+# The smoke loads the page, not everything a player may load from it later: a
+# build that left out the neural runtime or the opening book passed. So the
+# folders copied whole have to hold exactly what git has in them.
+if ! diff <(git ls-files --cached --others --exclude-standard -- src assets icons | LC_ALL=C sort) \
+    <(cd "$site" && find src assets icons -type f | LC_ALL=C sort) >&2; then
+  echo "$site does not hold exactly the files git has in src, assets and icons." >&2
+  exit 1
+fi
+
 # What the copy has to contain. The page's icon and manifest links, its
 # Content-Security-Policy and assets/neural/model.json are the checkout's,
 # which the stamping below leaves alone: tests/pwa-installation.test.js and

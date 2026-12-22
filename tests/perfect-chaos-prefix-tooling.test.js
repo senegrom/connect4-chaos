@@ -728,6 +728,31 @@ test('verify-reference refuses a generator source outside the certificate direct
   await assert.rejects(checked(''), /The prefix generator source path is invalid\./);
 });
 
+test('verify-reference replays a certificate, and refuses a changed file or a summary it does not match', async (context) => {
+  if (!findCompiler()) {
+    context.skip('no C++ compiler available');
+    return;
+  }
+  const build = await buildNative(SOURCE);
+  const scratch = await temporary(context);
+  const output = join(scratch, 'reference');
+  const manifest = await generateReference(build, output, 8, 20, null, 1, 14, 2_000_000, 1, null, []);
+  const path = join(output, 'manifest.json');
+  const verified = await verifyCommittedReference(path, build, scratch);
+  assert.deepEqual(Object.keys(verified.replay), ['red', 'yellow']);
+  // The same moves, summed up differently.
+  const changed = structuredClone(manifest);
+  changed.roles.yellow.replay.segments.at(-1).frontierStates += 1;
+  await writeFile(path, JSON.stringify(changed));
+  await assert.rejects(verifyCommittedReference(path, build, scratch), /Independent replay mismatch for the yellow certificate\./);
+  await writeFile(path, JSON.stringify(manifest));
+  const [{ path: name }] = manifest.artifacts.red;
+  const bytes = readFileSync(join(output, 'red', name));
+  bytes[bytes.length - 1] ^= 1;
+  await writeFile(join(output, 'red', name), bytes);
+  await assert.rejects(verifyCommittedReference(path, build, scratch), new RegExp(`Artifact mismatch for red/${name}\\.`));
+});
+
 test('seed rejections stop at their deepest file; a missing seed or a gap is an error', async (context) => {
   const directory = await temporary(context);
   // The committed certificate seeds reject-8 to reject-14 of a run to 16.

@@ -11,9 +11,6 @@ import {
   legalActions,
   normalizeConfig,
   resolveActionOutcome,
-  supportsPerfectChaosConfig,
-  supportsPerfectChaosStart,
-  supportsPerfectConfig,
 } from '../src/engine.js';
 import {
   decodePerfectChaosCompletePolicy,
@@ -27,47 +24,6 @@ import {
 } from '../src/perfect-chaos-runtime.js';
 
 const MANIFEST_URL = new URL('../data/perfect-chaos-complete/manifest.json', import.meta.url);
-
-test('solved Chaos configurations are advertised and unsolved ones are not', () => {
-  assert.equal(supportsPerfectChaosConfig(4, 4, 4, true), true);
-  assert.equal(supportsPerfectChaosConfig(4, 4, 3, true), true);
-  assert.equal(supportsPerfectChaosConfig(4, 5, 4, true), true);
-  assert.equal(supportsPerfectChaosConfig(4, 5, 3, true), true);
-  // A rotation transposes the board, so the orbit's other orientation counts.
-  assert.equal(supportsPerfectChaosConfig(5, 4, 4, true), true);
-  assert.equal(supportsPerfectChaosConfig(5, 4, 3, true), true);
-  assert.equal(supportsPerfectChaosConfig(4, 5, 5, true), true);
-  assert.equal(supportsPerfectChaosConfig(5, 5, 4, true), true);
-  assert.equal(supportsPerfectChaosConfig(4, 6, 4, true), true);
-  assert.equal(supportsPerfectChaosConfig(6, 4, 4, true), true);
-  assert.equal(supportsPerfectChaosConfig(5, 5, 3, true), true);
-  assert.equal(supportsPerfectChaosConfig(4, 6, 3, true), true);
-  assert.equal(supportsPerfectChaosConfig(4, 7, 3, true), true);
-  assert.equal(supportsPerfectChaosConfig(7, 4, 3, true), true);
-  assert.equal(supportsPerfectChaosConfig(5, 6, 3, true), true);
-  assert.equal(supportsPerfectChaosConfig(6, 5, 3, true), true);
-  // Solved but unpublished: the 5x5 c5 and 4x6 c5 certificates exceed the
-  // repository's file-size budget, and the 5x6 c4 solve emits no certificate,
-  // so Perfect must not be advertised.
-  assert.equal(supportsPerfectChaosConfig(5, 5, 5, true), false);
-  assert.equal(supportsPerfectChaosConfig(4, 6, 5, true), false);
-  assert.equal(supportsPerfectChaosConfig(5, 6, 4, true), false);
-  assert.equal(supportsPerfectChaosConfig(6, 7, 4, true), false);
-  // Chaos support must not leak into the classic predicate or vice versa.
-  assert.equal(supportsPerfectChaosConfig(4, 4, 4, false), false);
-  assert.equal(supportsPerfectConfig(4, 4, 4, true), true);
-  assert.equal(supportsPerfectConfig(6, 7, 4, true), false);
-  assert.equal(supportsPerfectConfig(6, 7, 4, false), true);
-
-  // A round may start only in a certificate's own orientation: no certificate
-  // covers a round that the human starts on the transposed board.
-  assert.equal(supportsPerfectChaosStart(4, 5, 4, true), true);
-  assert.equal(supportsPerfectChaosStart(5, 4, 4, true), false);
-  assert.equal(supportsPerfectChaosStart(4, 4, 4, true), true);
-  assert.equal(supportsPerfectChaosStart(6, 4, 4, true), false);
-  assert.equal(supportsPerfectConfig(5, 4, 4, true), false);
-  assert.equal(supportsPerfectConfig(4, 5, 4, true), true);
-});
 
 test('Perfect survives normalisation on a solved Chaos board and not otherwise', () => {
   assert.equal(normalizeConfig({

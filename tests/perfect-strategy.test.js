@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   buildStrategy,
   decodeStrategy,
@@ -12,6 +13,8 @@ import {
   verifyClosure,
   STRATEGY_CONSTANTS,
 } from '../scripts/perfect-strategy.mjs';
+
+const STRATEGY = fileURLToPath(new URL('../scripts/perfect-strategy.mjs', import.meta.url));
 
 function neutralScores(sequences) {
   return new Map(sequences.map((sequence) => [sequence, Array(7).fill(0)]));
@@ -92,6 +95,53 @@ test('the closure refuses a stored outcome that the move itself contradicts', as
     }),
     /stores outcome 0, but its move ends the game with 1/,
   );
+});
+
+test('the closure refuses an illegal move, a missing entry and one no game reaches', async () => {
+  const { bytes } = await buildStrategy({
+    handoffRemaining: 33, roles: 'first', source: 'loss-claiming test oracle',
+    scoreBatch: immediateWinScores(-1),
+  });
+  const decoded = decodeStrategy(bytes);
+  const { entries } = decoded;
+  verifyClosure(decoded);
+  // A key adds up the mover's stones and all stones, seven bits a column, so a
+  // full column's bits are 63 or more. No drop fits there.
+  const full = entries.map(({ key }) => [0, 1, 2, 3, 4, 5, 6]
+    .find((column) => ((key >> BigInt(column * 7)) & 127n) >= 63n));
+  const at = full.findIndex((column) => column !== undefined);
+  assert.ok(at >= 0, 'no entry has a full column');
+  assert.throws(() => verifyClosure({ ...decoded,
+    entries: entries.with(at, { ...entries[at], moveMask: 1 << full[at] }) }), /Illegal strategy move at sequence "\d+"/);
+  assert.throws(() => verifyClosure({ ...decoded, entries: entries.toSpliced(at, 1) }),
+    /Missing first-role strategy entry at sequence "\d+"/);
+  // Six stones of one colour in a column.
+  assert.throws(() => verifyClosure({ ...decoded, entries: [...entries, { key: 126n, moveMask: 8, outcome: 0 }] }),
+    /Strategy contains 1 unreachable entries/);
+});
+
+// The proof itself takes minutes and has a CI job of its own. What the command
+// refuses does not: here, in both of the processes it starts, a strategy with
+// no move for the empty board.
+test('the proof fails with its reason when a role cannot be proved', async (context) => {
+  const { bytes } = await buildStrategy({
+    handoffRemaining: 40, roles: 'both', source: 'deterministic test oracle', scoreBatch: neutralScores,
+  });
+  const directory = await mkdtemp(join(tmpdir(), 'connect4-strategy-proof-'));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const input = join(directory, 'strategy.bin');
+  const missing = Buffer.concat([bytes.subarray(0, 12), bytes.subarray(22)]);
+  missing.writeUInt32LE(bytes.readUInt32LE(8) - 1, 8);
+  await writeFile(input, missing);
+  const prove = (...options) => spawnSync(process.execPath, [STRATEGY, 'prove', '--input', input, ...options],
+    { encoding: 'utf8', timeout: 60_000 });
+  for (const options of [[], ['--role', 'first']]) {
+    const run = prove(...options);
+    assert.notEqual(run.status, 0);
+    assert.equal(run.stdout, '');
+    assert.match(run.stderr, /Missing first-role strategy entry at sequence ""/);
+  }
+  assert.match(prove('--role', 'third').stderr, /--role must be first or second/);
 });
 
 test('strategy decoding rejects truncation and multi-move entries', async () => {

@@ -223,6 +223,19 @@ test('the runner the release gate invokes exits non-zero on a refusal and zero o
   const accepted = await run('accepted', DRAWN_4X4);
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.equal(JSON.parse(accepted.stdout).policyCount, 2);
+  assert.match(accepted.stderr, /\[2\/2\] verified 4x4:c4:r2/);
+  // One changed byte in the last policy, found before the first is replayed.
+  const folder = join(directory, 'damaged');
+  await mkdir(folder);
+  const reference = await writeCatalog(folder, DRAWN_4X4);
+  const bytes = await readFile(join(folder, 'policy-1.bin'));
+  bytes[20] += 1;
+  await writeFile(join(folder, 'policy-1.bin'), bytes);
+  const damaged = spawnSync(process.execPath, [RUNNER, '--reference', reference, '--workers', '1',
+    '--verify-table-bits', '14'], { encoding: 'utf8', timeout: 120_000 });
+  assert.notEqual(damaged.status, 0);
+  assert.match(damaged.stderr, /hash mismatch for \.\/policy-1\.bin/);
+  assert.doesNotMatch(damaged.stderr, /verified/);
 });
 
 // The runner spawns whichever perfect-classic-policy.mjs sits beside it, so a

@@ -99,7 +99,7 @@ test('role pairs pin every board to one exact value', () => {
   );
 });
 
-async function catalogOf(context, roles, { board = [4, 4, 3], mutate } = {}) {
+async function catalogOf(context, roles, { board = [4, 4, 3], mutate, edit = (entry) => entry } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'perfect-chaos-complete-reference-'));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const committed = JSON.parse(await readFile(new URL('manifest.json', CATALOG), 'utf8'));
@@ -125,7 +125,7 @@ async function catalogOf(context, roles, { board = [4, 4, 3], mutate } = {}) {
   }
   assert.equal(policies.length, roles.length);
   const manifest = join(directory, 'manifest.json');
-  await writeFile(manifest, `${JSON.stringify({ ...committed, policies }, null, 2)}\n`);
+  await writeFile(manifest, `${JSON.stringify({ ...committed, policies: policies.map(edit) }, null, 2)}\n`);
   return manifest;
 }
 
@@ -159,12 +159,15 @@ test('verify-reference rejects a certificate that is wrong in any one respect', 
     [(bytes) => bytes.writeUInt32LE(bytes.readUInt32LE(20) + 1, 20), /closure size 174 does not match the header's 175/],
     [(bytes) => {
       // One record more, for a position no game reaches: a lone stone at the
-      // top of column 0. Bytes 16-19 of the header count the records.
+      // top of column 0. It goes where its key belongs, by the mover's stones.
+      // Bytes 16-19 of the header count the records.
       const surplus = Buffer.alloc(24);
       surplus.writeBigUInt64LE(1n << 3n, 0);
       surplus[16] = 4;
       surplus[17] = 4;
-      const grown = Buffer.concat([bytes, surplus]);
+      let place = 0;
+      while (bytes.readBigUInt64LE(record(place)) < 1n << 3n) place += 1;
+      const grown = Buffer.concat([bytes.subarray(0, record(place)), surplus, bytes.subarray(record(place))]);
       grown.writeUInt32LE(bytes.readUInt32LE(16) + 1, 16);
       return grown;
     }, /1 unreachable record\(s\)/],
@@ -184,6 +187,13 @@ test('verify-reference rejects a certificate that is wrong in any one respect', 
       assert.fail('no record has a full column');
     }, /selects an illegal action/],
   ];
+  // What the page's decoder refuses never reaches the replay.
+  cases.push(
+    [(bytes) => Buffer.concat([bytes.subarray(0, record(3)), bytes.subarray(record(4), record(5)),
+      bytes.subarray(record(3), record(4)), bytes.subarray(record(5))]), /records must be strictly increasing/],
+    [(bytes) => { bytes[record(10) + 18] = 4; }, /record has an invalid action/],
+    [(bytes) => { bytes[14] = 25; }, /Unsupported Perfect Chaos policy record size 25/],
+  );
   for (const [mutate, message] of cases) {
     await assert.rejects(verifyPerfectChaosCompleteReference(await catalogOf(context, [1, 2], { mutate })), message);
   }
@@ -198,4 +208,25 @@ test('verify-reference rejects a certificate that is wrong in any one respect', 
     verifyPerfectChaosCompleteReference(await catalogOf(context, [1, 2], { board: [4, 4, 4], mutate: relabel })),
     /a win is claimed at \S+ but the line can repeat forever/,
   );
+});
+
+test('verify-reference holds each certificate to its manifest entry', async (context) => {
+  const first = (change) => (entry) => (entry.role === 1 ? { ...entry, ...change(entry) } : entry);
+  for (const [edit, message] of [
+    // Bytes that are not the ones the entry names, whatever they would replay to.
+    [first(({ sha256 }) => ({ sha256: sha256.replace(/^./, (digit) => (digit === '0' ? '1' : '0')) })), /hash mismatch for \.\/4x4-c3-role1\.bin/],
+    [first(({ bytes }) => ({ bytes: bytes + 24 })), /byte length mismatch for/],
+    [first(() => ({ rows: 5 })), /metadata mismatch for/],
+    [first(() => ({ columns: 5 })), /metadata mismatch for/],
+    [first(() => ({ connect: 4 })), /metadata mismatch for/],
+    [first(() => ({ rootValue: 0 })), /metadata mismatch for/],
+    [first(({ entryCount }) => ({ entryCount: entryCount + 1 })), /metadata mismatch for/],
+    [first(({ closureStates }) => ({ closureStates: closureStates + 1 })), /metadata mismatch for/],
+    // The page loads a plain name beside its manifest and nothing else.
+    [first(({ file }) => ({ file: `../${file}` })), /The page would refuse 4x4:c3:r1 \(\.\.\/\.\/4x4-c3-role1\.bin\)/],
+    [first(({ file }) => ({ file: `nested/${file.slice(2)}` })), /No valid authorised Perfect Chaos artifact/],
+    [(entry) => ({ ...entry, role: 1 }), /Duplicate Perfect Chaos policy 4x4:c3:r1/],
+  ]) {
+    await assert.rejects(verifyPerfectChaosCompleteReference(await catalogOf(context, [1, 2], { edit })), message);
+  }
 });

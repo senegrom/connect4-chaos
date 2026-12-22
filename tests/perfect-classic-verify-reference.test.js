@@ -31,13 +31,13 @@ async function catalog(context, entries) {
   const directory = await mkdtemp(join(tmpdir(), 'perfect-classic-reference-'));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const policies = [];
-  for (const { role, closureStates, file = `./role${role}.bin` } of entries) {
+  for (const { role, closureStates, ...declared } of entries) {
     const buffer = emptyPolicy(role, closureStates);
     await writeFile(join(directory, `role${role}.bin`), buffer);
     policies.push({
       rows: 4, columns: 4, connect: 4, role, handoffRemaining: 16, rootValue: 0,
-      entryCount: 0, closureStates, file,
-      bytes: buffer.length, sha256: createHash('sha256').update(buffer).digest('hex'),
+      entryCount: 0, closureStates, file: `./role${role}.bin`,
+      bytes: buffer.length, sha256: createHash('sha256').update(buffer).digest('hex'), ...declared,
     });
   }
   const manifest = join(directory, 'manifest.json');
@@ -93,4 +93,19 @@ test('sequential verify-reference hashes the very bytes it decodes', () => {
   assert.doesNotMatch(body, /hashFile\(/);
   assert.match(body, /createHash\('sha256'\)\.update\(bytes\)/);
   assert.match(body, /decodePerfectClassicRecords\(bytes, entry\)/);
+});
+
+test('sequential verify-reference refuses a policy that is not the one its entry describes', async (context) => {
+  const entry = { role: 1, closureStates: 1 };
+  for (const [declared, message] of [
+    [{ sha256: 'a'.repeat(64) }, /hash mismatch for \.\/role1\.bin/],
+    [{ bytes: 25 }, /hash mismatch for \.\/role1\.bin/],
+    [{ handoffRemaining: 15 }, /metadata mismatch for \.\/role1\.bin/],
+    [{ rootValue: 1 }, /metadata mismatch for \.\/role1\.bin/],
+    [{ entryCount: 1 }, /metadata mismatch for \.\/role1\.bin/],
+  ]) {
+    const result = verifyReference(await catalog(context, [{ ...entry, ...declared }]));
+    assert.notEqual(result.status, 0, JSON.stringify(declared));
+    assert.match(result.stderr, message);
+  }
 });
