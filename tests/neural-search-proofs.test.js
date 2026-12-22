@@ -106,8 +106,45 @@ async function overGames(count, seed, play) {
   return results.reduce((sum, result) => sum + result, 0);
 }
 
-async function assertCertain(position, exact, network, options, label) {
-  const result = await searchPosition(position, network.evaluate, options);
+/** Whether the rules decide a position: its player wins on the spot, or loses
+ * whatever they play, by the move itself or to the reply. */
+function decidedByRules({ board, mover }, { connect, chaosMode }) {
+  const winsNow = (cells, player) => immediateWinningActions(cells, player, connect, chaosMode).length > 0;
+  return winsNow(board, mover) || legalActions(board, chaosMode).every((action) => {
+    const applied = applyAction(board, action, mover);
+    const { status } = outcomeOf(applied, action, mover, connect);
+    return status === 'won' || (status === 'playing' && winsNow(applied.board, otherPlayer(mover)));
+  });
+}
+
+async function assertCertain(position, exact, network, { simulations, batched = false }, label) {
+  const asked = [];
+  let outcome = null;
+  const result = await searchPosition(position, async (board, mover) => {
+    asked.push({ board, mover });
+    return network.evaluate();
+  }, {
+    simulations,
+    evaluateMany: batched ? async (items) => {
+      asked.push(...items);
+      return network.evaluateMany(items);
+    } : null,
+    onProgress: (...report) => { [, , outcome] = report; },
+  });
+  // Nobody asks the network what the rules decide. The position to move in is
+  // always asked, and one of this round's own may be a turn from a draw.
+  if (![...position.repetitionCounts].some(([, count]) => count > 1)) {
+    const needless = asked.find((entry) => entry.board !== position.board && decidedByRules(entry, position));
+    assert.equal(needless, undefined, label);
+  }
+  // What is reported counts a certain result as certain for every simulation,
+  // also for those that came before it was known.
+  const mean = (each) => result.visits.reduce((sum, count, index) => (
+    count > 0 ? sum + result.policy[index] * each(index) : sum), 0);
+  assert.ok(Math.abs(result.value - mean((index) => result.actionValues[index])) < 1e-9, label);
+  outcome.forEach((share, at) => {
+    assert.ok(Math.abs(share - mean((index) => result.actionOutcomes[index][at])) < 1e-9, label);
+  });
   let certain = 0;
   result.terminalValues.forEach((value, index) => {
     if (value === null) return;
@@ -149,7 +186,7 @@ test('every certain result is the exact one: Chaos endgames, one leaf at a time 
       return { value: lower, now: winsNow.some((win) => sameAction(win, action)) };
     });
     let found = 0;
-    for (const options of [{ simulations: 64 }, { simulations: 128, evaluateMany: network.evaluateMany }]) {
+    for (const options of [{ simulations: 64 }, { simulations: 128, batched: true }]) {
       found += await assertCertain(position, exact, network, options, `game ${game} ${rows}x${cols} c${connect}`);
     }
     return found;
@@ -167,7 +204,7 @@ test('every certain result is the exact one: classic endgames', async () => {
       return { value: value === 0 ? 0 : -value, plies: plies + 1 };
     });
     let found = 0;
-    for (const options of [{ simulations: 64 }, { simulations: 128, evaluateMany: network.evaluateMany }]) {
+    for (const options of [{ simulations: 64 }, { simulations: 128, batched: true }]) {
       found += await assertCertain(position, exact, network, options, `game ${game} ${rows}x${cols}`);
     }
     return found;
@@ -256,7 +293,7 @@ test('a won position is played out the quickest way, and a lost one the slowest'
   assert.equal(bestAction(decided([1, 1, 0, -1], [3, 3, 1, 2], [0.2, 0.5, 0.2, 0.1])), actions[1], 'policy between equal wins');
   assert.equal(bestAction(decided([-1, -1, -1, -1], [2, 6, 4, 2], [0.7, 0.1, 0.1, 0.1])), actions[1], 'the longer defence');
   // How soon a loss comes says nothing while another move is left, nor does a draw's length.
-  assert.equal(bestAction(decided([-1, 0, 0, null], [9, 1, 3, 0], [0.7, 0.1, 0.15, 0.05])), actions[2]);
+  assert.equal(bestAction(decided([-1, 0, 0, null], [9, 3, 1, 0], [0.7, 0.1, 0.15, 0.05])), actions[2]);
 });
 
 test('what the rules decide costs no network call, and a decided position none at all', async () => {

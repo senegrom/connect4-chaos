@@ -242,11 +242,7 @@ export async function searchPosition(position, evaluate, options = {}) {
   const before = new Map(memory);
   memory.clear();
   const remember = (key, repeated, output) => { memory.set(`${key}|${repeated}`, output); };
-  const recall = (key, repeated) => {
-    const output = memory.get(`${key}|${repeated}`) ?? before.get(`${key}|${repeated}`);
-    if (output) remember(key, repeated, output);
-    return output;
-  };
+  const recall = (key, repeated) => memory.get(`${key}|${repeated}`) ?? before.get(`${key}|${repeated}`);
   let evaluations = 0;
   const evaluateNode = async (...args) => {
     throwIfAborted(signal);
