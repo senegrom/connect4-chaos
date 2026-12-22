@@ -16,9 +16,9 @@
 // Before the network is asked about a position, the rules are: a player who
 // can win on the spot has won, and one whose every move lets the other side
 // win on the spot has lost. Such results are passed up the tree as far as
-// they decide anything (decide). On the 60 only-winning-move positions of
-// tests/fixtures/neural-strength-positions.json that took a third of the
-// network calls away.
+// they decide anything (decide). With the memory between moves that takes more
+// than half of the network's work away over a whole game, and at the same
+// number of simulations it plays better in Chaos (docs/NEURAL_CHAOS.md).
 //
 // A value is a win/draw/loss split collapsed to win minus loss. The search
 // keeps the splits as well, only to report them: the page shows how likely

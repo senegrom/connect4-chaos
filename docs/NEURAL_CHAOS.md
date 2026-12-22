@@ -40,10 +40,12 @@ solver tables.
   minimum, though: 16 simulations on WebAssembly, and 64 on WebGPU, what
   eight of its batches hold ("How well it plays" has the measurements).
   WebAssembly fits about four into 1.5 s on one thread and nine on four,
-  so a phone takes longer over its move instead, about 7 s on one thread
-  and 3 s on four. A GPU too slow for the budget takes longer as well:
-  its minimum is nine or ten network calls a move, where the 16
-  simulations it was held to before took three or four. Neither a search
+  so a phone takes longer over its move instead: at most about 7 s on one
+  thread and 3 s on four, and over a whole game 2 to 3 s and about 1 s on
+  average, since the search is spared more than half of its calls. A GPU
+  too slow for the budget takes longer as well: its minimum is up to nine
+  or ten network calls a move, where the 16 simulations it was held to
+  before took three or four. Neither a search
   that overruns nor Move now stops one before its minimum: pressed sooner,
   Move now plays once the search has it, and its button says at once that
   the move is coming, as the page tells a screen reader. A GPU that fails
@@ -56,8 +58,18 @@ solver tables.
   gets fewer simulations, down to its minimum. A crash that takes the page
   down leaves no record, so the GPU is tried again after the reload.
 - `src/neural-search.js` runs the PUCT search over `src/engine.js`
-  moves, so the browser player uses the same rules as the game. Beside
-  each value it keeps the win/draw/loss split the value sums up, and the
+  moves, so the browser player uses the same rules as the game. It asks
+  the network only what it has to. A position whose player wins on the
+  spot, or loses whatever they play, by the move itself or to the reply, is
+  certain, and such results are passed up the tree as far as they decide
+  anything. A lost move is not looked at again while another is left, a
+  certain win is played the quickest way, and a lost position is held as
+  long as it can be. And no position is asked for twice: lines that meet in
+  one share its output, and a move starts from the outputs the last search
+  used. Over whole games that takes more than half of the network's work
+  away ("How well it plays"). The training search in `neural/gpu_mcts.py`
+  does neither.
+  Beside each value it keeps the win/draw/loss split the value sums up, and the
   analysis panel shows that split as the network's estimate: the search's
   for the position while the network thinks, then the chosen move's for
   the position the move made. A smaller line under it, "Network alone",
@@ -415,19 +427,19 @@ A batch has a price of its own, which only a small search pays: its leaves
 are chosen before any of them is evaluated, so a search of two batches
 learns from its own results once. On the 60 positions of the benchmark
 below, where the policy head alone finds 50 of the only winning moves, the
-search plays this many (generation 504, measured 2026-11-10):
+search plays this many (generation 504, measured 2026-12-22):
 
 | simulations | one at a time | batches of 2 | batches of 4 | batches of 8 |
 | --- | --- | --- | --- | --- |
-| 2, 4 or 8 | 53 | | | |
-| 16 | 56 | 57 | 53 | 48 |
-| 32 | 57 | 57 | 57 | 52 |
+| 4 | 54 | | | |
+| 8 | 54 | | | |
+| 16 | 56 | 58 | 54 | 50 |
+| 32 | 57 | 57 | 58 | 55 |
 | 64 | | | | 57 |
 
-In batches of three, 24 simulations play 56, and 40 in fives play 57. From
-16 simulations up, a search of eight times its batch or more plays 56 or 57
-whatever the batch, one of four times its batch 52 or 53, and 16
-simulations in batches of eight play fewer than the network does with no
+From 16 simulations up, a search of eight times its batch or more plays 56 to
+58 whatever the batch, one of four times its batch 54 or 55, and 16
+simulations in batches of eight play no more than the network does with no
 search at all. So no search runs fewer than 16 simulations, and a backend
 that evaluates in batches runs what eight full batches hold at least: 64
 simulations on WebGPU (`minimumSimulations` in `src/neural-runtime.js`).
@@ -437,20 +449,43 @@ take eight calls after the root's, where 64 in eights take eight or nine,
 for a quarter of the search.
 
 What the minimum costs is time on a GPU too slow for it, or one that Move
-now interrupts early: nine or ten network calls a move, where 16
+now interrupts early: up to nine or ten network calls a move, where 16
 simulations took three or four. The root's evaluation is one call and the
 batches follow, the first holding only as many positions as the root has
 moves. From the empty board ten moves fill it, on 10×10 or in Chaos on 6×7,
 and 64 simulations take 9 calls against 3 for 16; the seven columns of
 classic 6×7, or the five of 5×5, leave the last simulations a call of
-their own, 10 against 4. Later in a game it is fewer, since a simulation
-that ends in a decided position needs no call. One move escapes the floor
+their own, 10 against 4. Later in a game it is fewer, since a batch is
+filled only with positions the rules leave open and the last search did not
+ask for. One move escapes the floor
 in batches, the one during which a GPU fails: its search ends on the CPU's
 count, as few as 16, with the simulations the GPU gathered in eights
 counted towards it - at worst the table's 16 in batches of eight - and
 that is left alone, since it is one move for each failure, the restart on
 WebAssembly has already made it late, and the fallback is better kept
 simple.
+
+What the rules prove and what is remembered are worth this much against the
+search as it was before, with the same network and the same number of
+simulations (measured 2026-12-22 on generation 504, over 300 random
+openings, each played twice with the colours swapped; 50% is even, and the
+brackets are 95% intervals):
+
+| board | simulations | openings | score | positions evaluated a move |
+| --- | --- | --- | --- | --- |
+| Chaos 6×7 | 16 | 80 | 60.9% [56.9, 65.0] | 14.4 → 5.3 |
+| Chaos 8×8 | 16 | 50 | 63.0% [57.0, 69.0] | 15.0 → 6.4 |
+| Chaos 6×7 | 64 in eights | 30 | 55.8% [49.8, 61.9] | 51.9 → 19.4 |
+| classic 6×7 | 16 | 80 | 50.0%, every opening even | 15.1 → 7.3 |
+| classic 9×9 connect 5 | 16 | 30 | 50.0%, every opening even | 15.7 → 8.1 |
+| classic 6×7 | 64 in eights | 30 | 50.8% [45.3, 56.3] | 54.3 → 24.7 |
+| all | | 300 | 55.8% [54.0, 57.5] | 21.8 → 9.7 |
+
+In Chaos one turn of the board can decide a round, and knowing a forced
+result a move or two sooner is worth some 80 Elo at 16 simulations. In
+classic the two searches part, at 16 simulations, only once the result is
+settled. One leaf at a time each position is a network call; in eights a call
+holds up to eight.
 
 Batching is a GPU win only: WebAssembly is already busy with one position,
 and a batch there merely makes a single call block that much longer. What
@@ -460,7 +495,8 @@ by headers GitHub Pages does not send. `cross-origin-isolation-worker.js`
 is a service worker that adds them to what it serves, so a returning
 visitor's page is isolated and inference spreads over four threads: one
 position costs 410 ms on one thread and about 167 ms on four, so a move of
-the minimum 16 simulations takes about 3 s instead of 7. It is registered
+the minimum 16 simulations takes at most about 3 s instead of 7. It is
+registered
 without a reload, so the visit that installs it is never interrupted.
 `?coi=off` removes it and keeps it off on later visits, until `?coi=on`.
 
@@ -488,26 +524,26 @@ the move its own values rate highest. Generation 504 finds:
 | --- | --- | --- | --- |
 | 24 classic 6×7 | 19 | 19 | 22 |
 | 12 smaller classic | 11 | 12 | 12 |
-| 24 Chaos | 20 | 21 | 24 |
-| all 60 | 50 | 52 | 58 |
+| 24 Chaos | 20 | 24 | 24 |
+| all 60 | 50 | 55 | 58 |
 
 The test fails when any figure in the last row drops by more than three, or
 when the search plays fewer winning moves than the policy head finds, less
 two. The move alone would not have caught the batch-packing slip of
-September 2026. Put back, it still leaves the search playing 54 of these
+September 2026. Put back, it still leaves the search playing 53 of these
 moves: the root is evaluated on its own, so the prior steering the search
-stays intact, and on tactical positions the wins the rules detect carry it.
-The garbage reaches the search's values instead, which then rate the winner
-highest in only 47, and the test fails.
+stays intact, and on tactical positions what the rules prove carries it. The
+garbage reaches the search's values instead, which then rate the winner
+highest in only 51, and the test fails.
 
 The page plans no search this small in batches of eight: its WebGPU
 minimum is 64 simulations, which play 57 of these moves (the table by
-batch size above). The test keeps 32, the fewest that beat the policy head
-in eights: it guards the batched path, and 32 simulations put the same
-eight-position tensors through the network in half the time.
+batch size above). The test keeps 32: it guards the batched path, and 32
+simulations put the same eight-position tensors through the network in half
+the time.
 
 `npm run test:strength` runs it. It needs the model (`NEURAL_MODEL` set to
-the `.onnx`, or `NEURAL_MODEL_DOWNLOAD=1`) and takes about five minutes on
+the `.onnx`, or `NEURAL_MODEL_DOWNLOAD=1`) and takes about four minutes on
 three WebAssembly threads; `NEURAL_STRENGTH_THREADS` sets the count, which
 is otherwise up to four. CI runs it as the `neural-strength` job, and Pages
 waits for it. `node scripts/neural-strength-positions.mjs` regenerates the

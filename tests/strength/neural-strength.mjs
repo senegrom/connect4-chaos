@@ -45,32 +45,27 @@ const MEASURES = ['prior', 'search', 'values'];
 // The leaves a WebGPU search evaluates per network call; the calibration
 // below used eight.
 const BATCH = SEARCH_BATCH;
-// The fewest that beat the policy head in batches of eight: on these
-// positions the search plays 48 winning moves at 16 simulations and 49 at 24,
-// against the policy head's 50, and 52 at 32. A run takes about five minutes
-// on three threads.
-//
-// The page plans no search this small in eights. What holds these counts
-// back is the batches, not the simulations: one leaf at a time, 16 play 56
-// and 32 play 57; 16 in batches of two play 57, 24 in threes 56, 32 in fours
-// 57 and 40 in fives 57; and 64 in batches of eight play 57 (measured
-// 2026-11-10 on generation 504). So the page gives a backend that evaluates
-// in batches what eight full batches hold at least, 64 simulations on WebGPU
-// (minimumSimulations in src/neural-runtime.js). This test stays at 32: it
-// is here to put eight-position tensors through the network, and 32
-// simulations do that in half the time of 64.
+// The page plans no search this small in eights. What holds it back is the
+// batches, not the simulations: on these positions 32 play 57 of the winning
+// moves one leaf at a time and 58 in batches of four, but 55 in eights, where
+// 16 play 50, no more than the policy head alone (docs/NEURAL_CHAOS.md). So
+// the page gives a backend that evaluates in batches what eight full batches
+// hold at least, 64 simulations on WebGPU (minimumSimulations in
+// src/neural-runtime.js). This test stays at 32: it is here to put
+// eight-position tensors through the network, and 32 simulations do that in
+// half the time of 64. A run takes about four minutes on three threads.
 const SIMULATIONS = 32;
 
 // Measured on generation 504 (big504-808970a6d2) with this fixture on three
 // WebAssembly threads: of the 60 only-winning moves the policy head finds 50,
-// the search plays 52, and the search's values rate the winner highest in 58.
+// the search plays 55, and the search's values rate the winner highest in 58.
 //
-// With the batch-packing slip put back, the search still played 54. The root
-// is evaluated on its own, so the prior guiding it was intact, and on these
-// tactical positions the wins and losses the rules detect carried its choice.
-// The garbage reached its values instead, which picked the winner in only 47:
+// With the batch-packing slip put back, the search still plays 53. The root
+// is evaluated on its own, so the prior guiding it is intact, and on these
+// tactical positions the wins and losses the rules prove carry its choice.
+// The garbage reaches its values instead, which pick the winner in only 51:
 // `values` is the measure that catches that class of bug.
-const CALIBRATED = { positions: 60, prior: 50, search: 52, values: 58 };
+const CALIBRATED = { positions: 60, prior: 50, search: 55, values: 58 };
 // Each floor sits three positions below calibration, room for the float
 // differences between platforms and thread counts that can tip a close call.
 const MARGIN = 3;
