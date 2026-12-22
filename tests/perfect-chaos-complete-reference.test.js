@@ -223,7 +223,7 @@ test('verify-reference holds each certificate to its manifest entry', async (con
     [first(({ entryCount }) => ({ entryCount: entryCount + 1 })), /metadata mismatch for/],
     [first(({ closureStates }) => ({ closureStates: closureStates + 1 })), /metadata mismatch for/],
     // The page loads a plain name beside its manifest and nothing else.
-    [first(({ file }) => ({ file: `../${file}` })), /No valid authorised Perfect Chaos artifact/],
+    [first(({ file }) => ({ file: `../${file}` })), /The page would refuse 4x4:c3:r1 \(\.\.\/\.\/4x4-c3-role1\.bin\)/],
     [first(({ file }) => ({ file: `nested/${file.slice(2)}` })), /No valid authorised Perfect Chaos artifact/],
     [(entry) => ({ ...entry, role: 1 }), /Duplicate Perfect Chaos policy 4x4:c3:r1/],
   ]) {

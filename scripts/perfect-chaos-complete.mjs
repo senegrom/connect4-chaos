@@ -417,7 +417,11 @@ export async function verifyPerfectChaosCompleteReference(path) {
 
     // The page's own check of a catalog entry: among the rest, it keeps the file
     // to a plain name beside the manifest.
-    authorizeChaosPolicy(entry, entry.rows, entry.columns, entry.connect, entry.role);
+    try {
+      authorizeChaosPolicy(entry, entry.rows, entry.columns, entry.connect, entry.role);
+    } catch (error) {
+      throw new Error(`The page would refuse ${identity} (${entry.file}): ${error.message}`);
+    }
     const bytes = new Uint8Array(await readFile(join(directory, entry.file)));
     if (bytes.byteLength !== entry.bytes) {
       throw new Error(`Perfect Chaos policy byte length mismatch for ${entry.file}.`);

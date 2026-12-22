@@ -58,6 +58,9 @@ test('the replay\'s exact solver agrees with the page\'s', () => {
     }
   }
   assert.ok(Math.min(...Object.values(found)) > 80, JSON.stringify(found));
+  for (const [rows, columns, connect] of [[8, 4, 4], [4, 9, 4], [4, 4, 1]]) {
+    assert.throws(() => createExactSolver(createGeometry(rows, columns, connect)), /up to seven rows, eight columns and lines of two/);
+  }
 });
 
 // The catalog keeps what each replay counted. A search that visits as many

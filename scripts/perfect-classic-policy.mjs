@@ -171,7 +171,7 @@ function nonLosingMoves(geometry, position) {
 export function createExactSolver(geometry, { maximumNodes = Infinity, tableBits = 22 } = {}) {
   const { rows, columns, connect, cellCount } = geometry;
   if (rows > 7 || columns > 8 || connect < 2) {
-    throw new RangeError('Independent verification takes boards of up to seven rows and eight columns.');
+    throw new RangeError('Independent verification takes up to seven rows, eight columns and lines of two or more.');
   }
   if (!Number.isInteger(tableBits) || tableBits < 8 || tableBits > 25) {
     throw new RangeError('Independent verification table bits must be from 8 through 25.');
