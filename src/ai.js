@@ -238,7 +238,6 @@ function mateScoreForWinner(winner, aiPlayer, ply) {
   return winner === aiPlayer ? MATE_SCORE - ply : -MATE_SCORE + ply;
 }
 
-
 function centralityScore(column, cols) {
   const centre = (cols - 1) / 2;
   return Math.round((cols - Math.abs(column - centre)) * 12);
