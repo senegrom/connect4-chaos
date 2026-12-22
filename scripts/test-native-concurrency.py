@@ -51,7 +51,8 @@ def main():
             outcomes = []
             for threads in (1, 4):
                 output = directory / f'{solver}-{threads}'
-                text = run([str(binary), '--rows', '3', '--columns', '3', '--connect', '3',
+                # On 3x3 all but a few passes were too short for a second thread.
+                text = run([str(binary), '--rows', '4', '--columns', '4', '--connect', '3',
                             '--threads', str(threads), '--output', str(output)])
                 result = json.loads(text.strip().splitlines()[-1])
                 outcomes.append({key: result[key] for key in ('states', 'wins', 'draws', 'losses', 'rootValue')})

@@ -94,6 +94,29 @@ test('the closure refuses a stored outcome that the move itself contradicts', as
   );
 });
 
+test('the closure refuses an illegal move, a missing entry and one no game reaches', async () => {
+  const { bytes } = await buildStrategy({
+    handoffRemaining: 33, roles: 'first', source: 'loss-claiming test oracle',
+    scoreBatch: immediateWinScores(-1),
+  });
+  const decoded = decodeStrategy(bytes);
+  const { entries } = decoded;
+  verifyClosure(decoded);
+  // A key adds up the mover's stones and all stones, seven bits a column, so a
+  // full column's bits are 63 or more. No drop fits there.
+  const full = entries.map(({ key }) => [0, 1, 2, 3, 4, 5, 6]
+    .find((column) => ((key >> BigInt(column * 7)) & 127n) >= 63n));
+  const at = full.findIndex((column) => column !== undefined);
+  assert.ok(at >= 0, 'no entry has a full column');
+  assert.throws(() => verifyClosure({ ...decoded,
+    entries: entries.with(at, { ...entries[at], moveMask: 1 << full[at] }) }), /Illegal strategy move at sequence "\d+"/);
+  assert.throws(() => verifyClosure({ ...decoded, entries: entries.toSpliced(at, 1) }),
+    /Missing first-role strategy entry at sequence "\d+"/);
+  // Six stones of one colour in a column.
+  assert.throws(() => verifyClosure({ ...decoded, entries: [...entries, { key: 126n, moveMask: 8, outcome: 0 }] }),
+    /Strategy contains 1 unreachable entries/);
+});
+
 test('strategy decoding rejects truncation and multi-move entries', async () => {
   const { bytes } = await buildStrategy({
     handoffRemaining: 41,

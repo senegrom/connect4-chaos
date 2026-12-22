@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
-  copyFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -192,8 +192,13 @@ async function prepareSinglePolicy(directory, sourceManifest, entry, index) {
   const policyDirectory = join(directory, String(index).padStart(3, '0'));
   await mkdir(policyDirectory, { recursive: true });
   // validateEntry confined entry.file to a plain ./<name>.bin, so it names a
-  // file beside the source manifest and nowhere else.
-  await copyFile(join(dirname(sourceManifest), entry.file), join(policyDirectory, entry.file));
+  // file beside the source manifest and nowhere else. Its replay hashes the
+  // copy again; hashed here as well, a damaged policy fails before any replay.
+  const bytes = await readFile(join(dirname(sourceManifest), entry.file));
+  if (bytes.length !== entry.bytes || createHash('sha256').update(bytes).digest('hex') !== entry.sha256) {
+    throw new Error(`Perfect classic policy hash mismatch for ${entry.file}.`);
+  }
+  await writeFile(join(policyDirectory, entry.file), bytes);
   const manifestPath = join(policyDirectory, 'manifest.json');
   await writeFile(manifestPath, `${JSON.stringify({
     format: 'connect4-perfect-classic-manifest-v1',

@@ -9,7 +9,10 @@ import { requireValues } from './option-values.mjs';
 // Every transition comes from src/engine.js — applyAction and
 // resolveActionOutcome — rather than from the solver that produced the
 // certificate, so the rules used to check a policy are the rules the game plays
-// by. Only the record layout is shared with the generator.
+// by. The records are read by the page's own decoder and looked up as the page
+// does it (src/perfect-chaos-complete.js), so a certificate the page would
+// refuse, or a stored move it would not find, fails here. Only the record
+// layout is shared with the generator.
 //
 // What a passing replay establishes, over the complete adversarial closure from
 // the empty board:
@@ -35,9 +38,6 @@ import { fileURLToPath } from 'node:url';
 
 import {
   ACTION_DROP,
-  ACTION_FLIP,
-  ACTION_ROTATE_CCW,
-  ACTION_ROTATE_CW,
   EMPTY,
   RED,
   YELLOW,
@@ -47,20 +47,12 @@ import {
   legalActions,
   resolveActionOutcome,
 } from '../src/engine.js';
+import { authorizeChaosPolicy, decodePerfectChaosCompletePolicy } from '../src/perfect-chaos-complete.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_REFERENCE = resolve(ROOT, 'data/perfect-chaos-complete/manifest.json');
 const SOURCE = resolve(ROOT, 'native/perfect-chaos-complete.cpp');
 const MANIFEST_FORMAT = 'connect4-perfect-chaos-complete-manifest-v1';
-const ACTION_TYPES = Object.freeze([
-  ACTION_DROP,
-  ACTION_FLIP,
-  ACTION_ROTATE_CW,
-  ACTION_ROTATE_CCW,
-]);
-const MAGIC = 'C4CFUL1\0';
-const HEADER_SIZE = 24;
-const RECORD_SIZE = 24;
 const WIN = 1;
 const DRAW = 0;
 const LOSS = -1;
@@ -91,64 +83,6 @@ export function referenceManifest(options) {
   return options.reference ?? DEFAULT_REFERENCE;
 }
 
-function decode(bytes) {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let magic = '';
-  for (let index = 0; index < 8; index += 1) magic += String.fromCharCode(bytes[index]);
-  if (magic !== MAGIC) throw new Error('Perfect Chaos policy magic is invalid.');
-  if (view.getUint8(8) !== 1) throw new Error('Unsupported Perfect Chaos policy version.');
-
-  const header = {
-    rows: view.getUint8(9),
-    columns: view.getUint8(10),
-    connect: view.getUint8(11),
-    role: view.getUint8(12),
-    rootValue: view.getInt8(13),
-    entryCount: view.getUint32(16, true),
-    closureStates: view.getUint32(20, true),
-  };
-  if (view.getUint8(14) !== RECORD_SIZE) {
-    throw new Error('Unsupported Perfect Chaos policy record size.');
-  }
-  if (header.role !== 1 && header.role !== 2) {
-    throw new Error('Perfect Chaos policy role must be first or second.');
-  }
-  if (header.rootValue < -1 || header.rootValue > 1) {
-    throw new Error('Perfect Chaos policy root value must be -1, 0, or 1.');
-  }
-  if (bytes.byteLength !== HEADER_SIZE + header.entryCount * RECORD_SIZE) {
-    throw new Error('Perfect Chaos policy length mismatch.');
-  }
-
-  const records = new Map();
-  for (let index = 0; index < header.entryCount; index += 1) {
-    const offset = HEADER_SIZE + index * RECORD_SIZE;
-    const mover = view.getBigUint64(offset, true);
-    const opponent = view.getBigUint64(offset + 8, true);
-    const rows = view.getUint8(offset + 16);
-    const columns = view.getUint8(offset + 17);
-    const action = view.getUint8(offset + 18);
-    const column = view.getUint8(offset + 19);
-    const value = view.getInt8(offset + 20);
-    if ((mover & opponent) !== 0n) throw new Error('Perfect Chaos record has overlapping pieces.');
-    // A rotation transposes the board, so both orientations belong in one file.
-    const orientationMatches = (rows === header.rows && columns === header.columns)
-      || (rows === header.columns && columns === header.rows);
-    if (!orientationMatches) {
-      throw new Error('Perfect Chaos record has unexpected dimensions.');
-    }
-    if (!ACTION_TYPES[action]) throw new Error('Perfect Chaos record has an invalid action.');
-    if (action === 0 ? column >= columns : column !== 0) {
-      throw new Error('Perfect Chaos record has an invalid action column.');
-    }
-    if (value < -1 || value > 1) throw new Error('Perfect Chaos record value is out of range.');
-    const key = `${rows}x${columns}:${mover}:${opponent}`;
-    if (records.has(key)) throw new Error('Perfect Chaos policy contains a duplicate record.');
-    records.set(key, { action, column, value });
-  }
-  return { ...header, records };
-}
-
 function packedKey(board, mover) {
   const rows = board.length;
   const columns = board[0].length;
@@ -169,45 +103,11 @@ function packedKey(board, mover) {
 
 const mirrorBoard = (board) => board.map((row) => [...row].reverse());
 
-function mirrorAction(action, columns) {
-  if (action.type === ACTION_DROP) {
-    return { type: ACTION_DROP, column: columns - 1 - action.column };
-  }
-  if (action.type === ACTION_ROTATE_CW) return { type: ACTION_ROTATE_CCW };
-  if (action.type === ACTION_ROTATE_CCW) return { type: ACTION_ROTATE_CW };
-  return { type: ACTION_FLIP };
-}
-
 function replayPerfectChaosCompletePolicy(policy) {
-  const { rows, columns, connect, role, rootValue, entryCount, closureStates, records } = policy;
+  const { rows, columns, connect, role, rootValue, entryCount, closureStates } = policy;
   const aiPlayer = YELLOW;
   const startingPlayer = role === 1 ? aiPlayer : RED;
   const other = (player) => (player === RED ? YELLOW : RED);
-
-  // Both a position and its mirror are probed, so the replay need not know which
-  // representative the generator stored.
-  const lookup = (board, mover) => {
-    const directKey = packedKey(board, mover);
-    const direct = records.get(directKey);
-    if (direct) {
-      return {
-        key: directKey,
-        value: direct.value,
-        action: direct.action === 0
-          ? { type: ACTION_DROP, column: direct.column }
-          : { type: ACTION_TYPES[direct.action] },
-      };
-    }
-    const flippedKey = packedKey(mirrorBoard(board), mover);
-    const flipped = records.get(flippedKey);
-    if (!flipped) return null;
-    const stored = flipped.action === 0
-      ? { type: ACTION_DROP, column: flipped.column }
-      : { type: ACTION_TYPES[flipped.action] };
-    // Mirror back across the board's current width: a rotated round is narrower
-    // or wider than the shape the certificate is named for.
-    return { key: flippedKey, value: flipped.value, action: mirrorAction(stored, board[0].length) };
-  };
 
   const closureKey = (board, mover, aiTurn) => {
     const direct = packedKey(board, mover);
@@ -242,7 +142,6 @@ function replayPerfectChaosCompletePolicy(policy) {
   // line that shuffles pieces forever.
   const INTERIOR = 2;
   const NO_TERMINAL = 2;
-  const usedRecords = new Set();
   const counts = {
     aiStates: 0,
     opponentStates: 0,
@@ -256,7 +155,7 @@ function replayPerfectChaosCompletePolicy(policy) {
   const queue = [];
   const aiTurnOf = [];
   const storedOf = [];
-  const recordKeyOf = [];
+  const positionOf = [];
   const termOf = [];
   const oppTermBest = [];
   const succ = [];
@@ -286,11 +185,10 @@ function replayPerfectChaosCompletePolicy(policy) {
     if (aiTurn) {
       counts.aiStates += 1;
       counts.storedValuesChecked += 1;
-      const chosen = lookup(board, mover);
+      const chosen = policy.lookup(board, mover, mover, startingPlayer);
       if (!chosen) throw new Error('Perfect Chaos policy is missing a reachable position.');
-      usedRecords.add(chosen.key);
-      storedOf[id] = chosen.value;
-      recordKeyOf[id] = chosen.key;
+      storedOf[id] = chosen.outcome;
+      positionOf[id] = packedKey(board, mover);
       const applied = settle(board, chosen.action, mover);
       if (!applied) throw new Error('Perfect Chaos policy selects an illegal action.');
       if (applied.outcome.status === 'won') {
@@ -438,9 +336,9 @@ function replayPerfectChaosCompletePolicy(policy) {
     if (id === 0) rootOutcome = outcome;
     if (!aiTurnOf[id] || storedOf[id] === outcome) continue;
     if (storedOf[id] === WIN && outcome === DRAW) {
-      fail(`a win is claimed at ${recordKeyOf[id]} but the line can repeat forever`);
+      fail(`a win is claimed at ${positionOf[id]} but the line can repeat forever`);
     } else {
-      fail(`stored value ${storedOf[id]} but the policy forces ${outcome} at ${recordKeyOf[id]}`);
+      fail(`stored value ${storedOf[id]} but the policy forces ${outcome} at ${positionOf[id]}`);
     }
   }
 
@@ -450,8 +348,10 @@ function replayPerfectChaosCompletePolicy(policy) {
   if (rootValue >= 0 && counts.terminalAiLosses > 0) {
     fail(`${counts.terminalAiLosses} terminal AI losses in a non-losing certificate`);
   }
-  if (usedRecords.size !== entryCount) {
-    fail(`${entryCount - usedRecords.size} unreachable record(s)`);
+  // The closure counts a position and its mirror image once, and each finds one
+  // record, so as many records as AI positions are all of them.
+  if (counts.aiStates !== entryCount) {
+    fail(`${entryCount - counts.aiStates} unreachable record(s)`);
   }
   if (stateCount !== closureStates) {
     fail(`closure size ${stateCount} does not match the header's ${closureStates}`);
@@ -515,8 +415,10 @@ export async function verifyPerfectChaosCompleteReference(path) {
     if (identities.has(identity)) throw new Error(`Duplicate Perfect Chaos policy ${identity}.`);
     identities.add(identity);
 
-    const file = resolve(directory, entry.file);
-    const bytes = new Uint8Array(await readFile(file));
+    // The page's own check of a catalog entry: among the rest, it keeps the file
+    // to a plain name beside the manifest.
+    authorizeChaosPolicy(entry, entry.rows, entry.columns, entry.connect, entry.role);
+    const bytes = new Uint8Array(await readFile(join(directory, entry.file)));
     if (bytes.byteLength !== entry.bytes) {
       throw new Error(`Perfect Chaos policy byte length mismatch for ${entry.file}.`);
     }
@@ -525,7 +427,7 @@ export async function verifyPerfectChaosCompleteReference(path) {
       throw new Error(`Perfect Chaos policy hash mismatch for ${entry.file}.`);
     }
 
-    const policy = decode(bytes);
+    const policy = decodePerfectChaosCompletePolicy(bytes);
     if (policy.rows !== entry.rows || policy.columns !== entry.columns
         || policy.connect !== entry.connect || policy.role !== entry.role
         || policy.rootValue !== entry.rootValue
@@ -601,7 +503,7 @@ export async function generatePerfectChaosComplete(options) {
     if (!summary) throw new Error(`The solver returned no closure summary for role ${role}.`);
     const file = `${rows}x${columns}-c${connect}-role${role}.bin`;
     const bytes = new Uint8Array(await readFile(join(output, file)));
-    const policy = decode(bytes);
+    const policy = decodePerfectChaosCompletePolicy(bytes);
     const replay = replayPerfectChaosCompletePolicy(policy);
     for (const field of ['rows', 'columns', 'connect', 'role', 'rootValue', 'closureStates',
       'aiStates', 'opponentStates', 'terminalAiWins', 'terminalAiLosses', 'terminalDraws']) {

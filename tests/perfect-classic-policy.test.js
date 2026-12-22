@@ -252,26 +252,43 @@ test('standard 6x7 retains the specialised Perfect strategy route', () => {
   assert.equal(choosePerfectClassicMove(position, { difficulty: 'perfect' }), null);
 });
 
-test('policy decoding rejects ambiguous moves, ordering errors and metadata mismatches', () => {
-  assert.throws(
-    () => decodePerfectClassicPolicy(encodePolicy({
-      records: [{ key: 0n, moveMask: 3, outcome: 0 }],
-    })),
-    /exactly one legal column bit/,
-  );
-  assert.throws(
-    () => decodePerfectClassicPolicy(encodePolicy({
-      records: [
-        { key: 2n, moveMask: 2, outcome: 0 },
-        { key: 1n, moveMask: 2, outcome: 0 },
-      ],
-    })),
-    /strictly increasing/,
-  );
-  assert.throws(
-    () => decodePerfectClassicPolicy(encodePolicy(), { rows: 5 }),
-    /metadata does not match/,
-  );
+test('policy decoding refuses every header and record it cannot vouch for', () => {
+  const record = { key: 0n, moveMask: 2, outcome: 0 };
+  const header = (at, value) => { const bytes = encodePolicy(); bytes[at] = value; return bytes; };
+  for (const [bytes, message, expectations] of [
+    [encodePolicy().subarray(0, 23), /is truncated/],
+    [header(0, 0), /magic is invalid/],
+    [header(8, 2), /Unsupported perfect classic policy version 2/],
+    [encodePolicy({ role: 0 }), /role must be first or second/],
+    [encodePolicy({ role: 3 }), /role must be first or second/],
+    [header(14, 11), /Unsupported perfect classic policy record size 11/],
+    [encodePolicy({ handoffRemaining: 17 }), /handoff exceeds the board size/],
+    [encodePolicy({ rootValue: 2 }), /root value must be -1, 0, or 1/],
+    [encodePolicy({ rootValue: -2 }), /root value must be -1, 0, or 1/],
+    [Buffer.concat([encodePolicy(), Buffer.alloc(1)]), /length mismatch: expected 34, found 35/],
+    [encodePolicy().subarray(0, 33), /length mismatch: expected 34, found 33/],
+    [encodePolicy({ records: [{ ...record, key: 2n }, { ...record, key: 1n }] }), /strictly increasing/],
+    [encodePolicy({ records: [record, record] }), /strictly increasing/],
+    // Four columns of four cells and a sentinel each: keys stay below 2^20.
+    [encodePolicy({ records: [{ ...record, key: 1n << 20n }] }), /out-of-range key/],
+    [encodePolicy({ records: [{ ...record, moveMask: 0 }] }), /exactly one legal column bit/],
+    [encodePolicy({ records: [{ ...record, moveMask: 3 }] }), /exactly one legal column bit/],
+    [encodePolicy({ records: [{ ...record, moveMask: 1 << 4 }] }), /exactly one legal column bit/],
+    [encodePolicy({ records: [{ ...record, outcome: 2 }] }), /outcomes must be -1, 0, or 1/],
+    [encodePolicy({ records: [{ ...record, outcome: -2 }] }), /outcomes must be -1, 0, or 1/],
+    [encodePolicy(), /metadata does not match/, { rows: 5 }],
+    [encodePolicy(), /metadata does not match/, { columns: 5 }],
+    [encodePolicy(), /metadata does not match/, { connect: 3 }],
+    [encodePolicy(), /metadata does not match/, { role: 2 }],
+  ]) {
+    assert.throws(() => decodePerfectClassicPolicy(bytes, expectations), message);
+  }
+  // At their limits, all of them pass, and a key finds its own record only.
+  const last = (1n << 20n) - 1n;
+  const policy = decodePerfectClassicPolicy(encodePolicy({ handoffRemaining: 16, rootValue: -1,
+    records: [record, { key: last, moveMask: 1 << 3, outcome: -1 }] }), { rows: 4, columns: 4, connect: 4, role: 1 });
+  assert.deepEqual(policy.lookupKey(last), { key: last, moveMask: 8, outcome: -1 });
+  for (const absent of [1n, -1n, 1n << 20n, 0]) assert.equal(policy.lookupKey(absent), null, String(absent));
 });
 
 test('policy headers and manifest entries are held to the boards a policy can cover', async (context) => {
