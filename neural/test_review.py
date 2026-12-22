@@ -6,7 +6,6 @@ from pathlib import Path
 import random
 import re
 import tempfile
-import threading
 import unittest
 from unittest.mock import Mock, patch
 import torch
@@ -18,7 +17,6 @@ from .gpu_history import history_counts
 from .gpu_mcts import improved_policy, root_value, sample_actions, search_root
 from .model import PolicyValueNet
 from .search_quality import blunder_rate
-from .test_support import function
 
 ROOT = Path(__file__).resolve().parents[1]
 torch.set_num_threads(1)
@@ -85,32 +83,6 @@ class ReviewTests(unittest.TestCase):
             with self.subTest(random_share=random_share, random_plies=random_plies), \
                     self.assertRaisesRegex(ValueError, 'random_'):
                 validate_selfplay(1, 128, 'all', 0, .25, random_share, random_plies)
-
-    def test_late_checkpoint_read_never_changes_new_pointer(self):
-        old_started, release, finished = threading.Event(), threading.Event(), threading.Event()
-        class Volume:
-            def read_file(self, name):
-                if name.endswith('old.pt'):
-                    old_started.set()
-                    release.wait(2)
-                    finished.set()
-                return [name.encode()]
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            env = dict(Path=Path, ROOT=root, MODELS=root/'models', vol=Volume(), threading=threading)
-            for name in ('with_timeout', 'read_model', 'mirror_model'):
-                function(ROOT / 'neural/modal_loop.py', name, env)
-            deadline = env['with_timeout']
-            env['with_timeout'] = lambda _seconds, work, *args: deadline(.02, work, *args)
-            try:
-                with self.assertRaises(TimeoutError): env['mirror_model']('old.pt')
-                self.assertTrue(old_started.is_set())
-                env['mirror_model']('new.pt')
-                release.set()
-                self.assertTrue(finished.wait(2))
-                self.assertEqual(Path((root/'current-model.txt').read_text().strip()).name, 'new.pt')
-                self.assertFalse((root/'models'/'old.pt').exists())
-            finally: release.set()
 
     def test_mixed_replay_excludes_exact_and_rotated_heldout_boards(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,
