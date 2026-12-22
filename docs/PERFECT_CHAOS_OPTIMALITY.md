@@ -46,7 +46,7 @@ Unresolved closed components are draws. Ranked winning states select finite-prog
 
 ## Where Perfect Chaos is enabled today
 
-Perfect is enabled in Chaos Mode on the eleven completely solved configurations in `data/perfect-chaos-complete/` (docs/PERFECT_CHAOS.md), on a narrower footing than the list above. Their certificates cover the complete adversarial closure from the empty board, so there is no frontier, and `scripts/perfect-chaos-complete.mjs` replays each one through `src/engine.js`. Against the list:
+Perfect is enabled in Chaos Mode on the eleven completely solved boards in `data/perfect-chaos-complete/` (docs/PERFECT_CHAOS.md), on a narrower footing than the list above. Their certificates cover the complete adversarial closure from the empty board, so there is no frontier, and `scripts/perfect-chaos-complete.mjs` replays each one through `src/engine.js`. Against the list:
 
 - Established by the replay: every reachable AI decision has one legal stored action (1); every opponent action is explored (3); there is no frontier to connect (4); a stored win must reach a terminal win through finitely many replies, recomputed without trusting stored ranks (5); a stored draw is never a position the opponent can force into a loss (6).
 - Established by the replay together with the role pair: the root value of each role is the exact game value. Each replay proves that its policy forces at least its root value, and the release check requires the two roles of every board to prove opposite values, which only the exact value satisfies.

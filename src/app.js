@@ -1687,12 +1687,14 @@ const TABLE_DOWNLOAD_STALL_MS = 60_000;
 
 async function gateExactTableThenPost(request) {
   const stale = () => state.aiRequest !== request || request.id !== state.aiRequestId;
+  // The certificate belongs to the shape the round started on, whichever way
+  // the board lies now.
+  const { rows, cols } = state.config;
   try {
     // The catalog and tables below come from the site as it is now, too.
     await siteBuild.ensureCurrent();
     const manifestUrl = new URL('../data/perfect-chaos-complete/manifest.json', import.meta.url);
     const manifest = await loadPerfectChaosCompleteManifest(manifestUrl, { signal: request.controller.signal, force: request.retrying });
-    const { rows, cols } = boardDimensions(request.position.board);
     const role = perfectClassicRole(request.position.startingPlayer, YELLOW);
     const entry = role === null ? null : findPerfectChaosCompletePolicy(
       manifest, rows, cols, request.position.connect, role,
@@ -1702,9 +1704,6 @@ async function gateExactTableThenPost(request) {
     request.options.authorizedChaosPolicy = authorizeChaosPolicy(entry, rows, cols, request.position.connect, role);
     const artifactId = `${entry.file}|${entry.sha256}`;
     if (Number(entry.bytes) > LARGE_TABLE_BYTES && !loadedExactTables.has(artifactId)) {
-      // Named as the round began, which is the certificate's orientation: a
-      // Perfect round starts in no other, and a rotation may have turned the
-      // board since.
       const title = `Perfect ${entry.rows}×${entry.columns} Chaos`;
       const agreed = await requestDownload({
         id: `exact-${artifactId}`,

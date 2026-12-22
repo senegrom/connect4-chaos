@@ -188,12 +188,15 @@ test('Perfect capability distinguishes missing, loading and failed catalogs', ()
   assert.equal(perfectCapability({ ...small, rows: 10 }).available, false);
 });
 
-test('Catalog availability respects starting role and certified starting orientation', async () => {
+test('Catalog availability respects the starting role and the side a round starts on', async () => {
   const manifest = JSON.parse(await readFile(new URL('../data/perfect-chaos-complete/manifest.json', import.meta.url)));
   const rules = normalizeConfig({ rows: 4, cols: 5, connect: 4, chaosMode: true, startingPlayer: RED });
   const catalogs = { chaos: { status: 'ready', manifest } };
   assert.equal(perfectCapability(rules, catalogs).available, true);
-  assert.equal(perfectCapability({ ...rules, rows: 5, cols: 4 }, catalogs).available, false);
+  assert.equal(perfectCapability({ ...rules, rows: 5, cols: 4 }, catalogs).available, true);
+  const upright = { ...manifest, policies: manifest.policies.filter((entry) => entry.rows <= entry.columns) };
+  assert.equal(perfectCapability(rules, { chaos: { status: 'ready', manifest: upright } }).available, true);
+  assert.equal(perfectCapability({ ...rules, rows: 5, cols: 4 }, { chaos: { status: 'ready', manifest: upright } }).available, false);
   const role = 2;
   const filtered = { ...manifest, policies: manifest.policies.filter((entry) => entry.role !== role) };
   assert.equal(perfectCapability(rules, { chaos: { status: 'ready', manifest: filtered } }).available, false);

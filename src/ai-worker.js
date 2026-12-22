@@ -292,10 +292,12 @@ async function loadConfiguredPerfectChaosPolicy(position, aiPlayer, options) {
   const role = perfectClassicRole(position?.startingPlayer, aiPlayer);
   if (role === null) return null;
   try {
+    // The page picked it by the shape the round started on; the board may lie
+    // on its side by now.
     const entry = authorizeChaosPolicy(options.authorizedChaosPolicy, rows, columns, position.connect, role);
     return await loadVerifiedPerfectChaosCompletePolicy(
-      rows,
-      columns,
+      entry.rows,
+      entry.columns,
       position.connect,
       role,
       { ...options, manifest: { policies: [entry] }, bytes: options.policyBytes },

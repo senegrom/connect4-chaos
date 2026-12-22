@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
-  supportsPerfectChaosConfig, supportsPerfectChaosStart, supportsPerfectClassicConfig, supportsPerfectConfig,
+  supportsPerfectChaosConfig, supportsPerfectClassicConfig, supportsPerfectConfig,
 } from '../src/engine.js';
 
 const catalog = async (name) => {
@@ -17,9 +17,9 @@ const catalog = async (name) => {
 };
 
 // src/engine.js lists the boards the page offers Perfect on, and the data is in
-// two catalogs. The release gates replay what a catalog lists: a board
-// dropped from one, or an entry of the engine's turned on its side, would pass
-// them, and Perfect would vanish from a board or fail at its first move.
+// two catalogs. The release gates replay what a catalog lists: a board dropped
+// from one, or one side of a Chaos board, would pass them, and Perfect would
+// vanish there or fail at its first move.
 test('Perfect is offered on exactly the boards whose data is committed for both roles', async () => {
   const classic = await catalog('perfect-classic');
   const chaos = await catalog('perfect-chaos-complete');
@@ -31,19 +31,15 @@ test('Perfect is offered on exactly the boards whose data is committed for both 
     for (let cols = 4; cols <= 10; cols += 1) {
       for (let connect = 3; connect <= 5; connect += 1) {
         const board = `${rows}x${cols}:c${connect}`;
-        const turned = `${cols}x${rows}:c${connect}`;
         assert.equal(supportsPerfectClassicConfig(rows, cols, connect, false), classic.has(board), `classic ${board}`);
         assert.equal(supportsPerfectConfig(rows, cols, connect, false), classic.has(board), `classic ${board}`);
-        // A rotation turns the board on its side during a round, but a round
-        // starts as its certificate does.
-        assert.equal(supportsPerfectChaosStart(rows, cols, connect, true), chaos.has(board), `Chaos ${board}`);
+        // A rotation turns the board on its side during a round, and a round
+        // may start on either side, with a certificate of its own.
         assert.equal(supportsPerfectConfig(rows, cols, connect, true), chaos.has(board), `Chaos ${board}`);
-        assert.equal(supportsPerfectChaosConfig(rows, cols, connect, true), chaos.has(board) || chaos.has(turned),
-          `Chaos ${board} during a round`);
+        assert.equal(supportsPerfectChaosConfig(rows, cols, connect, true), chaos.has(board), `Chaos ${board}`);
         // Neither kind of board leaks into the other.
         assert.equal(supportsPerfectClassicConfig(rows, cols, connect, true), false, board);
         assert.equal(supportsPerfectChaosConfig(rows, cols, connect, false), false, board);
-        assert.equal(supportsPerfectChaosStart(rows, cols, connect, false), false, board);
       }
     }
   }

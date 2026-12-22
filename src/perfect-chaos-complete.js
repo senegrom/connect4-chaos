@@ -122,7 +122,7 @@ export function decodePerfectChaosCompletePolicy(input, expectations = {}) {
     throw new Error('Perfect Chaos policy metadata does not match the requested configuration.');
   }
   if (expectations.rows !== undefined && expectations.columns !== undefined
-      && !inOrbit(expectations.rows, expectations.columns)) {
+      && (expectations.rows !== rows || expectations.columns !== columns)) {
     throw new Error('Perfect Chaos policy metadata does not match the requested configuration.');
   }
 
@@ -253,16 +253,15 @@ export function loadPerfectChaosCompleteManifest(url = DEFAULT_MANIFEST_URL, opt
 }
 
 /**
- * A certificate covers both orientations of its board, because a rotation
- * transposes the board mid-round. Either orientation therefore resolves to the
- * same entry.
+ * The certificate of a round, by the shape the round STARTED on. It covers the
+ * board on its side too, because a rotation may turn it mid-round, but only as
+ * reached from its own empty board: 4x5 and 5x4 are two starting positions
+ * with a certificate each.
  */
 export function findPerfectChaosCompletePolicy(manifest, rows, columns, connect, role) {
   return manifest?.policies?.find((entry) => (
-    entry.connect === connect
-    && entry.role === role
-    && ((entry.rows === rows && entry.columns === columns)
-      || (entry.rows === columns && entry.columns === rows))
+    entry.rows === rows && entry.columns === columns
+    && entry.connect === connect && entry.role === role
   )) ?? null;
 }
 
@@ -281,8 +280,12 @@ export function loadVerifiedPerfectChaosCompletePolicy(rows, columns, connect, r
   }, options);
 }
 
+/** Refuses an entry that is not a well-formed certificate for this board, on
+ * whichever side it now lies, and this role. */
 export function authorizeChaosPolicy(entry, rows, columns, connect, role) {
-  if (!entry || !findPerfectChaosCompletePolicy({ policies: [entry] }, rows, columns, connect, role)
+  const catalog = { policies: [entry] };
+  if (!entry || !(findPerfectChaosCompletePolicy(catalog, rows, columns, connect, role)
+        || findPerfectChaosCompletePolicy(catalog, columns, rows, connect, role))
       || typeof entry.file !== 'string' || !/^(?:\.\/)?[a-zA-Z0-9][a-zA-Z0-9._-]*\.bin$/.test(entry.file)
       || !Number.isSafeInteger(entry.bytes) || entry.bytes < HEADER_SIZE
       || !/^[a-f0-9]{64}$/i.test(entry.sha256 ?? '')

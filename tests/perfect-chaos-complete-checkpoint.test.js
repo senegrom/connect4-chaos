@@ -53,6 +53,28 @@ test('a number that is not all digits is refused, not cut short', async (context
   }
 });
 
+// 44 million slots in some eleven thousand pages, where 4x4 has 226: large
+// enough for the index to grow in several steps, and to leave pages unused.
+test('the solver writes the committed certificates for a board on either side', async (context) => {
+  const built = await solver(context);
+  if (!built) return;
+  for (const [rows, columns] of [[4, 5], [5, 4]]) {
+    const prefix = `${built.checkpoint}-${rows}x${columns}-c3`;
+    const result = await runProcess(built.binary, ['--rows', String(rows), '--columns', String(columns),
+      '--connect', '3', '--threads', '2', '--verbose', '--emit-policy', prefix]);
+    assert.equal(result.code, 0, result.stderr);
+    for (const role of [1, 2]) {
+      const committed = new URL(`../data/perfect-chaos-complete/${rows}x${columns}-c3-role${role}.bin`, import.meta.url);
+      assert.ok((await readFile(`${prefix}-role${role}.bin`)).equals(await readFile(committed)), `${rows}x${columns} role ${role}`);
+    }
+    const [, states, megabytes] = /discovery complete states=(\d+) bitsetMB=(\d+)/.exec(result.stderr);
+    assert.equal(states, '585418');
+    // Every page would be 6 MB. Memory for the used ones alone is what lets
+    // 5x6 connect 3 fit: 0.4 GB for an index of 12.
+    assert.ok(Number(megabytes) <= 3, `${megabytes} MB`);
+  }
+});
+
 test('a round checkpoint whose tail reads back as zeros is recomputed, not resumed', async (context) => {
   const built = await solver(context);
   if (!built) return;
@@ -80,8 +102,14 @@ test('a discovery checkpoint that lost reachable states stops the solve with an 
   // state is ranked again on two threads.
   const bitset = `${built.checkpoint}.bitset`;
   const bytes = await readFile(bitset);
-  const words = bytes.subarray(HEADER_BYTES + 8);
-  words.fill(0, Math.floor(words.length / 2));
+  // The number of pages, then each page's number and its 64 words.
+  const pages = Number(bytes.readBigUInt64LE(HEADER_BYTES));
+  const pageBytes = 8 + 64 * 8;
+  assert.equal(bytes.length, HEADER_BYTES + 8 + pages * pageBytes);
+  for (let page = Math.floor(pages / 2); page < pages; page += 1) {
+    const start = HEADER_BYTES + 8 + page * pageBytes;
+    bytes.fill(0, start + 8, start + pageBytes);
+  }
   bytes.writeUInt32LE(crc32(bytes.subarray(HEADER_BYTES)), CRC_OFFSET);
   await writeFile(bitset, bytes);
   await rm(`${built.checkpoint}.round`);
