@@ -238,11 +238,6 @@ function mateScoreForWinner(winner, aiPlayer, ply) {
   return winner === aiPlayer ? MATE_SCORE - ply : -MATE_SCORE + ply;
 }
 
-/** A score seen from `plies` further on: a won or lost one counts the plies to
- * the end of the round, an estimate counts nothing. */
-function scoreFrom(score, plies) {
-  return Math.abs(score) > MATE_SCORE / 2 ? score + Math.sign(score) * plies : score;
-}
 
 function centralityScore(column, cols) {
   const centre = (cols - 1) / 2;
@@ -303,15 +298,12 @@ function repetitionStateId(context, key) {
  * The table key of a Chaos position: all its score depends on, besides the
  * depth and what is the same for the whole search. `repetitions` counts how
  * often each position it can be turned into has been seen, itself included
- * (withRepetition), and is left out for the usual one: just dropped into, and
- * seen this once.
+ * (withRepetition). Most positions have just been dropped into and are alone
+ * in it.
  */
 function chaosTableKey(key, transformDepth, repetitions, context) {
-  let seen = '';
-  if (repetitions.size > 1 || repetitions.get(key) > 1) {
-    seen = Array.from(repetitions, ([other, count]) => `${repetitionStateId(context, other)}:${count}`)
-      .sort().join();
-  }
+  const seen = repetitions.size === 1 ? ''
+    : Array.from(repetitions, ([other, count]) => `${repetitionStateId(context, other)}:${count}`).sort().join();
   return `${key}|t${transformDepth}|r${seen}`;
 }
 
@@ -615,14 +607,14 @@ function minimax(
 
   if (cached) {
     context.tableHits += 1;
-    // Only a score searched to this very depth stands in for the search: then
-    // the table saves time and never changes a score.
-    if (cached.depth === dropDepth) {
-      const score = scoreFrom(cached.score, -ply);
-      if (cached.flag === 'exact') return score;
-      if (cached.flag === 'lower') alpha = Math.max(alpha, score);
-      if (cached.flag === 'upper') beta = Math.min(beta, score);
-      if (alpha >= beta) return score;
+    // Only a score searched to this very depth, as far from the root - which
+    // won and lost scores count - stands in for the search: then the table
+    // saves time and never changes a score.
+    if (cached.depth === dropDepth && cached.ply === ply) {
+      if (cached.flag === 'exact') return cached.score;
+      if (cached.flag === 'lower') alpha = Math.max(alpha, cached.score);
+      if (cached.flag === 'upper') beta = Math.min(beta, cached.score);
+      if (alpha >= beta) return cached.score;
     }
   }
 
@@ -684,11 +676,7 @@ function minimax(
     const existing = context.transpositionTable.get(tableKey);
     if (!existing || dropDepth >= existing.depth) {
       if (context.transpositionTable.size >= MAX_TABLE_ENTRIES) context.transpositionTable.clear();
-      // A line can meet the position again at another ply, so a won or lost
-      // score is kept as seen from the position rather than from the root.
-      context.transpositionTable.set(tableKey, {
-        depth: dropDepth, score: scoreFrom(bestScore, ply), flag, bestAction,
-      });
+      context.transpositionTable.set(tableKey, { depth: dropDepth, ply, score: bestScore, flag, bestAction });
     }
   }
 

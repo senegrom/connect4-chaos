@@ -716,29 +716,21 @@ test('Chaos transposition caching preserves fixed-depth results and includes rep
   );
 });
 
-// The score of a position hangs on the flips and rotations its search may still
-// extend, on how often the round has seen it and those it can be turned into,
-// and, once won or lost, on how far off the end is. A table key that forgets
-// one of them answers for another position. These rounds turn the board a few
-// times before the search does and end on a flip, which the next flip undoes.
-// Two in three have been everywhere twice, so that flip draws: worth it to a
-// player who stands worse, and those rounds are looked for.
-test('the Chaos table never changes a score, whatever the round has seen', () => {
-  let state = 77;
+/** Rounds of Chaos on small boards, a few turns of the board after the last
+ * drop. The last is a flip, which the next flip undoes, and two rounds in three
+ * have been everywhere twice, so that it draws. */
+function* chaosRounds(seed, shapes) {
+  let state = seed;
   const random = (limit) => {
     state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
     return (state >>> 16) % limit;
   };
-  let searched = 0;
-  let history = 0;
-  let decided = 0;
-  let saved = 0;
-  for (let round = 0; searched < 60; round += 1) {
-    const [rows, cols, connect] = [[5, 5, 4], [4, 4, 3], [5, 4, 4], [4, 6, 4], [3, 4, 3]][round % 5];
+  for (let round = 0; ; round += 1) {
+    const [rows, cols, connect] = shapes[round % shapes.length];
     let board = emptyBoard(rows, cols);
     let currentPlayer = RED;
     const counts = new Map([[positionKey(board, currentPlayer, connect, true), 1]]);
-    const drops = 3 + random(rows * cols - 6);
+    const drops = 3 + random(rows * cols - 5);
     let live = true;
     for (let ply = 0; live && ply < drops + 4; ply += 1) {
       const actions = legalActions(board, true).filter(({ type }) => (type === ACTION_DROP) === (ply < drops));
@@ -754,28 +746,114 @@ test('the Chaos table never changes a score, whatever the round has seen', () =>
     }
     if (!live) continue;
     if (round % 3 > 0) for (const key of counts.keys()) counts.set(key, 2);
-    // Searched for either side: the score is the AI's, whoever is to move.
-    const aiPlayer = round % 2 === 0 ? currentPlayer : engine.otherPlayer(currentPlayer);
-    const search = (repetitionCounts, table) => chooseMove({
-      board, currentPlayer, connect, chaosMode: true, repetitionCounts,
-    }, {
+    yield { round, start: { board, currentPlayer, connect, chaosMode: true, repetitionCounts: [...counts] },
+      aiPlayer: round % 2 === 0 ? currentPlayer : engine.otherPlayer(currentPlayer) };
+  }
+}
+
+// The Chaos search as its rules read, with none of what makes it fast: every
+// action of every position, in no order, nothing cut off and nothing kept. A
+// drop uses up one of `drops`; a turn uses up one of `turns`, or a drop once
+// they are gone. Where the drops run out it goes on only while the opponent
+// threatens to win at once, and only with moves that stop it.
+function plainChaosScore({ start, aiPlayer, drops, turns, quiet }) {
+  const { connect } = start;
+  const counts = new Map(start.repetitionCounts);
+  const wonAt = (winner, ply) => (winner === aiPlayer ? 10_000_000 - ply : ply - 10_000_000);
+  const winsNow = (board, player) => immediateWinningActions(board, player, connect, true);
+  const best = (player, scores) => (player === aiPlayer ? Math.max(...scores) : Math.min(...scores));
+
+  // Each action's score: the round's result, 0 for a third repetition, or what
+  // `goOn` makes of the position it leads to (null to leave the action out).
+  const scoresOf = (board, player, ply, goOn) => legalActions(board, true).flatMap((action) => {
+    const applied = applyAction(board, action, player);
+    const { status, winner } = engine.resolveActionOutcome(applied.board, connect, player, action.type,
+      action.type === ACTION_DROP ? applied : null);
+    if (status === 'won') return [wonAt(winner, ply)];
+    if (status === 'draw') return [0];
+    const key = positionKey(applied.board, engine.otherPlayer(player), connect, true);
+    const seen = (counts.get(key) ?? 0) + 1;
+    if (seen >= 3) return [0];
+    counts.set(key, seen);
+    const score = goOn(applied.board, action);
+    counts.set(key, seen - 1);
+    return score === null ? [] : [score];
+  });
+
+  const quietScore = (board, player, ply, left) => {
+    const opponent = engine.otherPlayer(player);
+    if (winsNow(board, player).length > 0) return wonAt(player, ply);
+    const threats = winsNow(board, opponent);
+    if (threats.length === 0 || left === 0) {
+      const threatened = threats.filter(({ type }) => type === ACTION_DROP).length;
+      return evaluation.evaluateWithThreatCounts(board, connect, aiPlayer,
+        player === aiPlayer ? 0 : threatened, player === aiPlayer ? threatened : 0);
+    }
+    const scores = scoresOf(board, player, ply, (next) => (
+      winsNow(next, opponent).length > 0 ? null : quietScore(next, opponent, ply + 1, left - 1)));
+    return scores.length > 0 ? best(player, scores) : wonAt(opponent, ply + 1);
+  };
+
+  const score = (board, player, ply, dropsLeft, turnsLeft) => {
+    if (dropsLeft <= 0) return quietScore(board, player, ply, quiet);
+    return best(player, scoresOf(board, player, ply, (next, { type }) => {
+      const turned = type !== ACTION_DROP && turnsLeft > 0;
+      return score(next, engine.otherPlayer(player), ply + 1, dropsLeft - (turned ? 0 : 1), turnsLeft - (turned ? 1 : 0));
+    }));
+  };
+  return score(start.board, start.currentPlayer, 0, drops, turns);
+}
+
+test('the Chaos search scores a position as the plain search does', () => {
+  const rounds = chaosRounds(2026, [[4, 4, 3], [4, 3, 3], [4, 4, 4], [3, 5, 4]]);
+  let decided = 0;
+  let drawn = 0;
+  for (let compared = 0; compared < 200; compared += 1) {
+    const { round, start, aiPlayer } = rounds.next().value;
+    const turns = round % 3;
+    const result = chooseMove(start, {
+      difficulty: 'hard', aiPlayer, maximumDepth: 1 + (round % 2), chaosTransformBudget: turns, quiescenceDepth: 2,
+      chaosExactEmptyThreshold: 0,
+    });
+    // `depth` is the last one searched: a round won or lost before it ends the
+    // deepening, and a turn as the best move is looked at one deeper.
+    const expected = plainChaosScore({ start, aiPlayer, drops: result.depth, turns, quiet: 2 });
+    assert.equal(result.score, expected, JSON.stringify({ round, ...start, aiPlayer }));
+    if (Math.abs(expected) > 9_000_000) decided += 1;
+    if (expected === 0) drawn += 1;
+  }
+  assert.ok(decided > 25 && drawn > 25, `${decided} decided, ${drawn} drawn`);
+});
+
+// The score of a position hangs on the flips and rotations its search may still
+// extend, on how often the round has seen it and those it can be turned into,
+// and, once won or lost, on how far off the end is. A table key that forgets
+// one of them answers for another position. A repetition is worth it to the
+// player who stands worse, so rounds like that are looked for.
+test('the Chaos table never changes a score, whatever the round has seen', () => {
+  const rounds = chaosRounds(77, [[5, 5, 4], [4, 4, 3], [5, 4, 4], [4, 6, 4], [3, 4, 3]]);
+  let history = 0;
+  let decided = 0;
+  let saved = 0;
+  for (let searched = 0; searched < 60;) {
+    const { round, start, aiPlayer } = rounds.next().value;
+    const search = (repetitionCounts, table) => chooseMove({ ...start, repetitionCounts }, {
       difficulty: 'hard', aiPlayer, maximumDepth: 3, chaosTransformBudget: 1 + (round % 4), quiescenceDepth: 2,
       chaosExactEmptyThreshold: 0, useChaosTranspositionTable: table,
     });
     const unseen = search([], false).score;
-    const standsWorse = aiPlayer === currentPlayer ? unseen < 0 : unseen > 0;
+    const standsWorse = aiPlayer === start.currentPlayer ? unseen < 0 : unseen > 0;
     if (!standsWorse && round % 7 !== 0) continue;
     searched += 1;
-    const label = JSON.stringify({ board, currentPlayer, connect, counts: [...counts], round });
-    const plain = search([...counts], false);
-    const cached = search([...counts], true);
+    const label = JSON.stringify({ round, ...start, aiPlayer });
+    const plain = search(start.repetitionCounts, false);
+    const cached = search(start.repetitionCounts, true);
     assert.equal(cached.score, plain.score, label);
     assert.equal(cached.depth, plain.depth, label);
     // Two columns equally far from the centre can tie, and then the order the
     // search came to them decides.
-    assert.ok(engine.sameAction(cached.action, plain.action)
-      || (cached.action.type === ACTION_DROP && cached.action.column + plain.action.column === board[0].length - 1),
-      label);
+    assert.ok(engine.sameAction(cached.action, plain.action) || (cached.action.type === ACTION_DROP
+      && cached.action.column + plain.action.column === start.board[0].length - 1), label);
     if (unseen !== plain.score) history += 1;
     if (Math.abs(plain.score) > 9_000_000) decided += 1;
     saved += plain.nodes - cached.nodes;
