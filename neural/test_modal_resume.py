@@ -58,10 +58,23 @@ class ResumeTests(unittest.TestCase):
         spawned = next(line for line in state.logs if line.startswith('learner spawned'))
         self.assertIn('gen=6 init=big5.pt (fresh positions since last spawn: 1200)', spawned)
 
+    def test_a_restart_still_waits_for_the_first_replay_window(self):
+        # No pacing between generations, so only the window holds the learner:
+        # 150 of its 250 positions are missing, and the shards already written
+        # must not end the wait.
+        argv = [*ARGV[:5], '250', '0', *ARGV[7:]]
+        journal = dict(version=2, run=dict(gen=6, model='big5.pt', positions=100, prefilling=True), calls=[])
+        state = drive('big5.pt', 6, argv=argv, journal=journal, stop_when=lambda state: len(state.calls['learner']) >= 1)
+        self.assertIsNone(state.error)
+        self.assertIn('resumed: 100 of 250 fresh positions for a whole replay window', state.logs)
+        first = next(i for i, line in enumerate(state.logs) if line.startswith('learner spawned'))
+        self.assertGreaterEqual(sum(line.startswith('actor ') and ' done ' in line for line in state.logs[:first]), 2)
+
     def test_a_start_that_names_another_run_is_refused(self):
         for held in ([], [dict(id='fc-learner-old', role='learner', gen=521, init='big520.pt', spawned=1, restored=False)]):
             journal = dict(version=2, run=dict(gen=521, model='big520.pt', positions=300, prefilling=False), calls=held)
-            for init, gen in (('big504.pt', 505), ('big521.pt', 522)):
+            # Another run, the next generation, and either half of the right name.
+            for init, gen in (('big504.pt', 505), ('big521.pt', 522), ('big520.pt', 522), ('big504.pt', 521)):
                 state = drive(init, gen, journal=journal)
                 self.assertIsInstance(state.error, ValueError)
                 self.assertIn('start with -Init big520.pt -Gen 521', str(state.error))
@@ -83,6 +96,10 @@ class TroubleTests(unittest.TestCase):
                           cancel_errors=dict(actor=cancel))
             self.assertTrue(any('actor failed 3 times in a row' in line for line in state.logs))
             self.assertEqual(state.journal['calls'], [])
+            # Each was cancelled before its slot was given to another: left
+            # alone, it would go on running, paid for and unread.
+            actors = [call for call in state.calls['actor']]
+            self.assertTrue(actors and all(call.cancels == 1 for call in actors))
 
     def test_an_error_of_this_client_keeps_every_call(self):
         exceptions = sdk_exceptions()

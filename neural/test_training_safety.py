@@ -344,6 +344,11 @@ class TrainingSafetyTests(unittest.TestCase):
                 with torch.no_grad():
                     q = torch.softmax(net.eval()(torch.cat([planes, mirrored]), legal.expand(2, -1))[2], dim=2)
                 expected[weight] = (q[:, :, 2] - q[:, :, 0])
+            # A value without a visit is no value: it adds nothing to the loss.
+            untried = dict(replay, action_value=torch.full_like(values, 0.9), visits=torch.zeros_like(visits))
+            _checkpoint, log = self.train(root, "untried", parent=root / "parent.pt", data=untried, steps=3,
+                                          extra_env={"DISTILL_ALLOW_NO_EXACT": "1", "DISTILL_ACTION_VALUE_WEIGHT": "20"})
+            self.assertIn("actions 0.0000", log)
         for row, (good, bad) in enumerate(((1, 3), (3, 1))):               # as recorded, then mirrored
             self.assertGreater(float(expected["20"][row, good]), float(expected["20"][row, bad]) + 0.5, expected)
             self.assertLess(abs(float(expected["0"][row, good] - expected["0"][row, bad])), 0.3, expected)

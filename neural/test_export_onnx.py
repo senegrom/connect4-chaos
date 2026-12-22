@@ -301,7 +301,7 @@ class ImportRoundTripTests(unittest.TestCase):
         arch, folded, heads = import_onnx.folded_weights(self.model)
         weight, bias = folded[1]
         folded[1] = (weight.clone(), bias)
-        folded[1][0][0] = 0                               # a dead filter
+        folded[1][0][0] = 1e-9                            # a dead filter: its direction is noise
         net, norms = import_onnx.build_network(arch, folded, heads)
         layers = [("stem", net.stem[0]), ("column", net.column_features[0])]
         layers += [("tower", conv) for block in net.tower for conv in (block.conv1, block.conv2)]
@@ -309,7 +309,7 @@ class ImportRoundTripTests(unittest.TestCase):
             sizes = conv.weight.detach().flatten(1).pow(2).mean(dim=1).sqrt()
             wanted = torch.full_like(sizes, import_onnx.FILTER_RMS[layer])
             if conv is net.tower[0].conv1:
-                wanted[0] = 0
+                wanted[0] = 1e-9
             torch.testing.assert_close(sizes, wanted, rtol=1e-5, atol=0, msg=layer)
         before = self.outputs(net)
         import_onnx.calibrate(net, norms, self.planes[:96], self.legal[:96])
