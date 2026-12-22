@@ -149,6 +149,10 @@ test('the analysis line reports that win without claiming a device ran the netwo
   const line = analysisLine('neural');
   assert.equal(line({ action: { type: ACTION_DROP, column: 3 }, score: 1, depth: 1, nodes: 0,
     evaluations: 0, elapsedMs: 0, solver: 'neural', solved: false, backend: null }), 'Neural opponent · Immediate win');
+  // The same position again, after an Undo: the last search has every answer.
+  assert.equal(line({ action: { type: ACTION_DROP, column: 3 }, score: 0.1, depth: 0, nodes: 1024,
+    evaluations: 0, elapsedMs: 20, solver: 'neural', solved: false, backend: 'webgpu' }),
+  'Neural network · 1,024 simulations · on the GPU · 0.0s');
   assert.equal(line({ score: 0.2, depth: 0, nodes: 64, evaluations: 65, elapsedMs: 4_500,
     solver: 'neural', solved: false, backend: 'webgpu' }), 'Neural network · 64 simulations · on the GPU · 4.5s');
 });
