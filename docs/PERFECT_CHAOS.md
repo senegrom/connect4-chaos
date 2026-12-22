@@ -22,16 +22,31 @@ Small enough boards do not need a bounded prefix at all: the whole reachable gra
 | 5×5 | 5 | Draw † | 330,911,560 | 29 |
 | 4×6 / 6×4 | 4 | Draw | 163,155,815 | 36 |
 | 4×6 / 6×4 | 3 | First-player win | 6,080,450 | 19 |
-| 4×6 / 6×4 | 5 | Draw † | 456,870,101 | 24 |
-| 4×6 / 6×4 | 6 | Draw † | 524,136,151 | 21 |
+| 4×6 / 6×4 ¶ | 5 | Draw † | 456,870,101 | 24 |
+| 4×6 / 6×4 ¶ | 6 | Draw † | 524,136,151 | 21 |
 | 4×7 / 7×4 | 3 | First-player win | 73,763,416 | 22 |
-| 4×7 / 7×4 | 4 | Draw † | 3,516,300,735 | 34 |
+| 4×7 / 7×4 ¶ | 4 | Draw † | 3,516,300,735 | 34 |
 | 5×6 / 6×5 | 3 | First-player win | 67,692,003 | 23 |
 | 5×6 / 6×5 | 4 | Draw ‡ | 5,422,925,373 | — |
-| 5×6 / 6×5 | 5 | Draw ‡ | 26,560,696,869 | — |
-| 5×6 / 6×5 | 6 | Draw ‡ | 42,975,891,050 | — |
+| 5×6 / 6×5 ¶ | 5 | Draw ‡ | 26,560,696,869 | — |
+| 5×6 / 6×5 ¶ | 6 | Draw ‡ | 42,975,891,050 | — |
 | 6×6 | 4 | Draw § | 96,834,030,473 | — |
-| 5×7 / 7×5 | 4 | First-player win § | 175,826,705,789 | — |
+| 5×7 / 7×5 | 4 | First-player win from 5×7 §, draw from 7×5 ¶ | 175,826,705,789 | — |
+
+A value is for the player who starts a round on the first shape named. The
+two shapes of a row share one graph, because a rotation leads from either
+empty board to the other, but they are two starting positions, and their
+values can differ.
+
+¶ They do at connect 4 on five by seven, read from the solved tables on
+2026-12-22: from 5×7 the first player wins, and only by dropping in the centre
+column, while a round that starts on 7×5 is a draw. A flip of an empty board
+passes the turn, so the player to move there never loses, and neither player
+has to rotate the board into the shape the other one wins. In the other rows
+marked ¶ the value of the second shape was never read, and their tables are
+gone: it is a draw or a first-player win. In every row without the mark the
+second shape has the value shown: the second-role certificates hold it, as
+does the archived table of 5×6 connect 4.
 
 † Solved by the complete solver, but these closures emit certificate files
 past the 100 MB the repository can publish (up to 414 MB per board,
@@ -63,7 +78,7 @@ solver below), which reproduces the layered solver's 5×6 results digit
 for digit. 6×6 (2026-08-27): 96,834,030,473 canonical states
 (72,410,388,226 wins / 4,313,674,079 draws / 20,109,968,168 losses)
 over a 2.11 × 10¹²-slot index, 45 hours on three idle-priority cores
-of a 32 GB desktop. 5×7 / 7×5 (2026-09-01): the largest solve in the
+of a 32 GB desktop. 5×7 (2026-09-01): the largest solve in the
 catalog — 175,826,705,789 states (133,080,942,517 wins /
 6,642,678,035 draws / 36,103,085,237 losses) over
 2.58 × 10¹² slots in ~76 solving hours across a machine reboot — and
@@ -78,7 +93,7 @@ solved either board.
 
 Each was produced by ranked retrograde analysis over the mover-relative, mirror-canonical quotient graph — the same model `src/chaos-solver.js` uses for endgames. On 4×4 the two implementations agree exactly on the reachable-state, win, draw and loss counts for both connect lengths, and on 4×5 they agree on every sampled position, which is the only check that exercises the rotations that transpose the board.
 
-A 4×5 board and a 5×4 board are the same game: either player can rotate at any time. One certificate therefore covers rotations into the other orientation during a round, and its records carry their own dimensions. A round may start with Perfect only in the orientation the certificate was solved from, because the transposed empty board is a different starting position that the closure never reached.
+Either player can rotate a 4×5 board into a 5×4 one at any time, so one certificate covers rotations into the other orientation during a round, and its records carry their own dimensions. A round may start with Perfect only in the orientation the certificate was solved from, because the transposed empty board is a different starting position. The second-role certificate does hold that board with the AI to move, since the human's first action may be to rotate, and so covers a transposed round that the AI starts. No certificate covers one that the human starts.
 
 ### Committed certificates
 
@@ -206,7 +221,7 @@ npm run chaos:complete:generate -- --rows 4 --columns 5 --connect 4
 npm run chaos:complete:verify
 ```
 
-The `generate` command compiles the native solver, solves the board, emits both role certificates, replays each through `engine.js`, and writes a per-board manifest that carries the generator summary and the independent replay side by side; an entry is written only when the two agree. The solver's checkpoints stay beside the outputs until that manifest is written, so a run killed during the replay resumes from the finished solve. `merge-manifests` assembles per-board manifests into the runtime catalog and rejects duplicate identities. Every committed certificate was produced this way, on 2026-08-18. `native/perfect-chaos-complete.cpp` has changed since - threading, bitboard line detection, checkpoint integrity - and the catalog records no generator source hash. The current source is shown to give the same bytes for the 4×4 connect-3 boards, which the ThreadSanitizer job (`scripts/test-native-concurrency.py`) regenerates on one thread and on four and compares with the catalog; for the larger boards it is expected but not shown. What holds for the whole committed catalog is that every certificate passes the replay.
+The `generate` command compiles the native solver, solves the board, emits both role certificates, replays each through `engine.js`, and writes a per-board manifest that carries the generator summary and the independent replay side by side; an entry is written only when the two agree. The solver's checkpoints stay beside the outputs until that manifest is written, so a run killed during the replay resumes from the finished solve. `merge-manifests` assembles per-board manifests into the runtime catalog and rejects duplicate identities. Every committed certificate was produced this way, on 2026-08-18. `native/perfect-chaos-complete.cpp` has changed since - threading, bitboard line detection, checkpoint integrity - and the catalog records no generator source hash. The current source is shown to give the same bytes for the 4×4 connect-3 boards, which the ThreadSanitizer job (`scripts/test-native-concurrency.py`) regenerates on one thread and on four and compares with the catalog. On 2026-12-22 the source of commit e7761ec, on one thread, also gave the same bytes for both roles of 4×4 (connect 3 and 4), 4×5 (3, 4 and 5), 4×6 (3) and 5×5 (3 and 4). For 4×6 connect 4, 4×7 and 5×6 it is expected but not shown. What holds for the whole committed catalog is that every certificate passes the replay.
 
 ## Pair-scheduled solver
 

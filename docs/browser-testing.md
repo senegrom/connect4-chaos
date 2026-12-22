@@ -4,11 +4,11 @@ Two kinds of browser check run in CI.
 
 **The browser smoke** is `scripts/browser-smoke.mjs`, run as `npm run
 test:browser`. The CI test job runs it against the assembled Pages artifact
-(`_site`), not the checkout, so a file the site needs but the artifact
-omits fails there. It drives Chrome directly over the DevTools Protocol:
-page load, the AI worker, the lazy strategy fetch, layout and animation
-timing. `scripts/browser-smoke-retry.mjs` retries a browser that fails to
-start.
+(`_site`), not the checkout, so a file its flows load but the artifact
+omits fails there. They load neither the neural assets nor the opening book.
+The smoke drives Chrome directly over the DevTools Protocol: page load, the
+AI worker, the lazy strategy fetch, layout and animation timing.
+`scripts/browser-smoke-retry.mjs` retries a browser that fails to start.
 
 **The Playwright suites** run in the Browser regressions workflow, on
 Chromium and on WebKit, each with desktop and 390-pixel-wide touch-enabled
