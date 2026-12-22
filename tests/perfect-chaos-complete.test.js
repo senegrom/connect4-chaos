@@ -22,6 +22,7 @@ import {
   choosePerfectChaosMove,
   isPerfectChaosVariant,
 } from '../src/perfect-chaos-runtime.js';
+import { choosePreparedMove } from '../src/ai-worker.js';
 
 const MANIFEST_URL = new URL('../data/perfect-chaos-complete/manifest.json', import.meta.url);
 
@@ -37,7 +38,7 @@ test('Perfect survives normalisation on a solved Chaos board and not otherwise',
 test('the committed Chaos catalog matches its own artifacts', async () => {
   const manifest = await loadPerfectChaosCompleteManifest(MANIFEST_URL);
   assert.equal(manifest.format, 'connect4-perfect-chaos-complete-manifest-v1');
-  assert.equal(manifest.policies.length, 22);
+  assert.equal(manifest.policies.length, 36);
 
   const { createHash } = await import('node:crypto');
   for (const entry of manifest.policies) {
@@ -207,21 +208,87 @@ test('the certificate never loses a 4x4 Chaos game from either role', async () =
   }
 });
 
-test('a non-square certificate is found from either orientation', async () => {
+test('a round finds the certificate of the shape it started on, not of its board on its side', async () => {
   const manifest = await loadPerfectChaosCompleteManifest(MANIFEST_URL);
-  // A 4x5 round becomes 5x4 the moment either player rotates, so the same
-  // certificate has to answer for both shapes.
-  const upright = findPerfectChaosCompletePolicy(manifest, 4, 5, 4, 1);
-  const rotated = findPerfectChaosCompletePolicy(manifest, 5, 4, 4, 1);
-  assert.ok(upright);
-  assert.equal(rotated, upright);
+  for (const role of [1, 2]) {
+    for (const [rows, columns] of [[4, 5], [5, 4]]) {
+      const entry = findPerfectChaosCompletePolicy(manifest, rows, columns, 4, role);
+      assert.deepEqual([entry.rows, entry.columns], [rows, columns]);
+      const policy = await loadVerifiedPerfectChaosCompletePolicy(rows, columns, 4, role, { manifestUrl: MANIFEST_URL });
+      assert.deepEqual([policy.rows, policy.columns, policy.role], [rows, columns, role]);
+      // Each covers the empty board it starts from and answers for no other start.
+      const bytes = new Uint8Array(await readFile(new URL(entry.file, MANIFEST_URL)));
+      assert.throws(() => decodePerfectChaosCompletePolicy(bytes, { rows: columns, columns: rows, connect: 4, role }),
+        /does not match the requested configuration/);
+    }
+    // With one side's certificate gone, the other does not stand in for it.
+    const upright = { policies: manifest.policies.filter((entry) => entry.rows <= entry.columns) };
+    assert.equal(findPerfectChaosCompletePolicy(upright, 5, 4, 4, role), null);
+  }
+  // The human may move first there, which no certificate covered before: the
+  // empty board with the AI to reply is not in the partner's second-role file.
+  const start = { board: createBoard(5, 4), currentPlayer: RED };
+  const first = applyAction(start.board, { type: ACTION_DROP, column: 1 }, RED).board;
+  const own = await loadVerifiedPerfectChaosCompletePolicy(5, 4, 4, 2, { manifestUrl: MANIFEST_URL });
+  const partner = await loadVerifiedPerfectChaosCompletePolicy(4, 5, 4, 2, { manifestUrl: MANIFEST_URL });
+  assert.ok(own.lookup(first, YELLOW, YELLOW, RED));
+  assert.equal(partner.lookup(first, YELLOW, YELLOW, RED), null);
+});
 
-  const policy = await loadVerifiedPerfectChaosCompletePolicy(5, 4, 4, 1, {
-    manifestUrl: MANIFEST_URL,
-  });
-  assert.ok(policy, 'the rotated shape must resolve to the committed certificate');
-  assert.equal(policy.rows, 4);
-  assert.equal(policy.columns, 5);
+test('the worker plays the certificate the page chose, whichever way the board lies', async () => {
+  const manifest = await loadPerfectChaosCompleteManifest(MANIFEST_URL);
+  for (const [rows, columns] of [[4, 5], [5, 4]]) {
+    const entry = findPerfectChaosCompletePolicy(manifest, rows, columns, 4, 2);
+    const bytes = await readFile(new URL(entry.file, MANIFEST_URL));
+    const upright = createBoard(rows, columns);
+    // The human's first action may be to turn the empty board.
+    const turned = applyAction(upright, { type: 'rotateCW' }, RED).board;
+    const dropped = applyAction(upright, { type: ACTION_DROP, column: 0 }, RED).board;
+    for (const board of [turned, dropped]) {
+      const move = await choosePreparedMove(
+        { board, currentPlayer: YELLOW, startingPlayer: RED, connect: 4, chaosMode: true, repetitionCounts: [] },
+        { difficulty: 'perfect', aiPlayer: YELLOW, authorizedChaosPolicy: entry, policyBytes: bytes },
+      );
+      assert.equal(move.solver, 'perfect-chaos-complete');
+      assert.equal(move.policyEntryCount, entry.entryCount);
+    }
+  }
+});
+
+test('Perfect never loses a drawn round that starts on the board on its side', async () => {
+  // Against an opponent that rotates every other turn and drops at random in
+  // between, from a fixed seed: 5x4 Chaos Connect Four is a draw.
+  let seed = 20261222;
+  const random = (count) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 2147483648 * count); };
+  for (const role of [1, 2]) {
+    const policy = await loadVerifiedPerfectChaosCompletePolicy(5, 4, 4, role, { manifestUrl: MANIFEST_URL });
+    const startingPlayer = role === 1 ? YELLOW : RED;
+    const shapes = new Set();
+    for (let round = 0; round < 40; round += 1) {
+      let board = createBoard(5, 4);
+      let currentPlayer = startingPlayer;
+      for (let ply = 0; ply < 60; ply += 1) {
+        const action = currentPlayer === YELLOW
+          ? choosePerfectChaosMove({ board, currentPlayer, startingPlayer, connect: 4, chaosMode: true },
+            { difficulty: 'perfect', aiPlayer: YELLOW, perfectChaosCompletePolicy: policy }).action
+          : (() => {
+            const actions = legalActions(board, true).filter(({ type }) => (type === ACTION_DROP) === (ply % 4 < 2));
+            return actions[random(actions.length)];
+          })();
+        const applied = applyAction(board, action, currentPlayer);
+        board = applied.board;
+        shapes.add(`${board.length}x${board[0].length}`);
+        const outcome = resolveActionOutcome(board, 4, currentPlayer, action.type,
+          action.type === ACTION_DROP ? { row: applied.row, column: applied.column } : null);
+        if (outcome.status !== 'playing') {
+          assert.notEqual(outcome.winner, RED, `role ${role}, round ${round}`);
+          break;
+        }
+        currentPlayer = currentPlayer === RED ? YELLOW : RED;
+      }
+    }
+    assert.deepEqual([...shapes].sort(), ['4x5', '5x4']);
+  }
 });
 
 test('the certificate keeps playing after a rotation changes the board shape', async () => {

@@ -47,9 +47,9 @@ export function supportsPerfectClassicConfig(rows, cols, connect, chaosMode = fa
     && !(rows === 7 && cols === 7);      // no 7x7 policy is shipped
 }
 
-// Chaos Mode boards with a committed complete solution, listed by the shape a
-// round starts from. A rotation transposes the board, so a certificate covers
-// both orientations of its orbit and either one is recognised here.
+// Chaos Mode boards with a committed complete solution. A rotation turns a board
+// on its side, and a round may start on either side: each board is listed once,
+// and has certificates for both starts.
 const SOLVED_CHAOS_CONFIGS = Object.freeze([
   Object.freeze({ rows: 4, cols: 4, connect: 4 }),
   Object.freeze({ rows: 4, cols: 4, connect: 3 }),
@@ -73,24 +73,9 @@ export function supportsPerfectChaosConfig(rows, cols, connect, chaosMode = fals
     ));
 }
 
-/**
- * Whether a round may start on this shape with Perfect play. A certificate
- * covers the positions reachable from its own empty board. That takes in the
- * board on its side during a round, and the empty one too when the AI is to
- * move there: its opponent may open by rotating. No certificate has the
- * empty board on its side with the opponent to move, so a round that starts
- * there is covered in one role only, and is not offered.
- */
-export function supportsPerfectChaosStart(rows, cols, connect, chaosMode = false) {
-  return chaosMode === true
-    && SOLVED_CHAOS_CONFIGS.some((entry) => (
-      entry.connect === connect && entry.rows === rows && entry.cols === cols
-    ));
-}
-
 export function supportsPerfectConfig(rows, cols, connect, chaosMode = false) {
   return supportsPerfectClassicConfig(rows, cols, connect, chaosMode)
-    || supportsPerfectChaosStart(rows, cols, connect, chaosMode);
+    || supportsPerfectChaosConfig(rows, cols, connect, chaosMode);
 }
 
 export function normalizeConfig(config = {}) {

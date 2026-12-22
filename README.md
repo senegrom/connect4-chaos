@@ -13,7 +13,7 @@ A polished, dependency-light browser implementation of Connect Four with configu
 - **Chaos Mode** — players may drop a piece, flip the board, rotate clockwise or rotate counter-clockwise. Gravity is reapplied after every transformation.
 - **Local and computer play** — play against another person, against Easy, Medium, Hard or Brutal search, against Perfect play where a certificate exists, or against the Neural opponent.
 - **Perfect classic variants** — non-Chaos Connect Four boards from 4×4 through 7×6 use verified role-specific policies with an exact endgame handoff; standard 6×7 keeps its oracle-generated strategy, whose closure is replayed. Only 7×7 is still uncertified.
-- **Perfect Chaos on solved boards** — eleven Chaos Mode configurations from 4×4 to 5×6, at Connect 3, 4 and 5, are solved completely for both starting roles, so Perfect is available there with no search and no handoff.
+- **Perfect Chaos on solved boards** — eleven Chaos Mode boards from 4×4 to 5×6, at Connect 3, 4 and 5, are solved completely for both starting roles and on either side (4×5 as well as 5×4), so Perfect is available there with no search and no handoff.
 - **Neural opponent** — an AlphaZero-style network with a look-ahead search runs in the browser on WebGPU, or on WebAssembly where there is no usable GPU, on any board up to 10×10. It is an approximately 135 MB download that the page asks about first, normally cached by your browser. The analysis panel shows the neural opponent's win/draw/loss estimate from its search and, under it in smaller type, "Network alone": the network's own output for the same position, without search. Both show live while it searches, then for the position its move made, and Undo or a reload brings them back with that position.
 - **Certified Chaos prefix** — standard 6×7 Chaos Mode has an independently replayed non-losing policy certificate for both starting roles through **16 placed pieces**; Brutal lazy-loads only the matching certified layer during live play.
 - **Exact Chaos endgames** — eligible late-game Chaos positions with six or fewer empty cells are solved as complete loopy game graphs rather than ordinary depth-limited trees.
@@ -52,10 +52,10 @@ The first player to connect the configured number of pieces wins. A Chaos transf
 | Medium | Bounded iterative-deepening search with tactical extensions. On classic 6×7 it plays the solved opening book through ply 8 and solves the last 16 empty cells exactly. In Chaos Mode, on boards of up to 42 cells, a one-drop bounded proof can settle the position or overrule a move it proves losing, and an endgame with six or fewer empty cells is solved exactly when its game graph fits the state limit. |
 | Hard | As Medium, searching deeper: on classic 6×7 with larger transposition tables and an exact solve of the last 20 empty cells, and in Chaos Mode with a proof two drops deep. |
 | Brutal | As Hard, searching deeper still: an exact solve of the last 24 empty cells on classic 6×7, a Chaos proof with a larger state limit, and certified standard-board Chaos play through 16 placed pieces. |
-| Perfect | Game-theoretically exact play wherever a certificate exists: non-Chaos Connect Four on the 14 verified boards from 4×4 through 7×6 plus standard 6×7, and Chaos Mode on the eleven completely solved configurations listed below. |
+| Perfect | Game-theoretically exact play wherever a certificate exists: non-Chaos Connect Four on the 14 verified boards from 4×4 through 7×6 plus standard 6×7, and Chaos Mode on the eleven completely solved boards listed below, on either side. |
 | Neural | A trained network with a look-ahead search, run on your device after an approximately 135 MB download, normally cached by your browser. Its search runs for about 1.5 s a move and never fewer than its minimum (16 simulations on WebAssembly; 64 on WebGPU, which searches eight positions at a time), so a slow phone, or a GPU busy with other work, takes longer over its move, and Move now waits for that minimum. The strongest general opponent on large boards, but not exact. Its analysis is the network's win/draw/loss estimate, not a proof. |
 
-Perfect is enabled only where every adversarial continuation from the empty board is connected to a verified policy or an exact solved region. In Chaos Mode that condition is met on the eleven completely solved configurations listed below, in the orientation each certificate was solved from; every other Chaos board falls back to Brutal. Tables over 8 MB are downloaded only after an explicit prompt, and kept while the game's AI worker stays open; your browser may also cache them.
+Perfect is enabled only where every adversarial continuation from the empty board is connected to a verified policy or an exact solved region. In Chaos Mode that condition is met on the eleven completely solved boards listed below, whichever side a round starts on; every other Chaos board falls back to Brutal. Tables over 8 MB are downloaded only after an explicit prompt, and kept while the game's AI worker stays open; your browser may also cache them.
 
 ## Perfect play
 
@@ -63,7 +63,7 @@ Perfect uses only proved results. The proofs, formats and verification commands 
 
 - **Classic Connect Four from 4×4 through 7×6.** The fourteen non-standard boards play verified role-specific policies with an exact endgame handoff. Each policy is replayed independently, and the two starting roles of every board must prove opposite values, which pins the exact game value. See [PERFECT_CLASSIC_VARIANTS](docs/PERFECT_CLASSIC_VARIANTS.md).
 - **Standard 6×7.** A solved opening book, a deterministic strategy for both starting roles and an exact late-game solver; the strategy's closure is replayed against every legal opponent continuation. See [PERFECT_PLAY](docs/PERFECT_PLAY.md).
-- **Chaos Mode.** Flips and rotations can revisit positions, so the exact model is a game graph rather than a tree. Eleven configurations are solved completely for both starting roles: 4×4 (connect 3 and 4), 4×5 (3, 4 and 5), 4×6 (3 and 4), 4×7 (3), 5×5 (3 and 4) and 5×6 (3). Their certificates are replayed through the game engine itself. On standard 6×7 a layered non-losing certificate covers the opening for both roles, and late positions with six or fewer empty cells are solved exactly. See [PERFECT_CHAOS](docs/PERFECT_CHAOS.md).
+- **Chaos Mode.** Flips and rotations can revisit positions, so the exact model is a game graph rather than a tree. Eleven boards are solved completely for both starting roles: 4×4 (connect 3 and 4), 4×5 (3, 4 and 5), 4×6 (3 and 4), 4×7 (3), 5×5 (3 and 4) and 5×6 (3), the seven that are not square on their other side as well. Their certificates are replayed through the game engine itself. On standard 6×7 a layered non-losing certificate covers the opening for both roles, and late positions with six or fewer empty cells are solved exactly. See [PERFECT_CHAOS](docs/PERFECT_CHAOS.md).
 
 ## Commands
 
@@ -121,7 +121,7 @@ The tools a 6×7 Chaos Perfect label would build on - a W/D/L solver for a close
 │   ├── perfect-book.manifest.json, perfect-strategy.manifest.json
 │   ├── perfect-classic-root-values.json
 │   ├── perfect-classic/               manifest and 28 role policies
-│   ├── perfect-chaos-complete/        manifest and 22 complete certificates
+│   ├── perfect-chaos-complete/        manifest and 36 complete certificates
 │   └── perfect-chaos-prefix/          manifest, red/, yellow/, provenance/
 ├── docs/                              the twelve documents listed above
 ├── icons/                             app icons
