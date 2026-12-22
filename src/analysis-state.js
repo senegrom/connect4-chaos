@@ -106,7 +106,6 @@ export function searchSummary(result) {
     score: Number.isFinite(result.score) ? result.score : null,
     depth: result.depth ?? 0,
     nodes: result.nodes ?? 0,
-    evaluations: result.evaluations ?? null,
     elapsedMs: result.elapsedMs ?? 0,
     solved: result.solved === true,
     proofScope: result.proofScope ?? null,

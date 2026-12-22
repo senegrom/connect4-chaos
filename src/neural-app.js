@@ -100,6 +100,10 @@ export async function runNeuralRequest(request, {
         : `Neural search · the GPU failed; reading the network for the CPU${read}` });
     };
     network.onFallbackProgress = onFallback;
+    // The outputs this network gave its last search, for the next one to
+    // start from (searchPosition's `memory`): after a reply the search
+    // expected, it asks about many of them again. They go with the network.
+    network.memory ??= new Map();
     const started = performance.now();
     const evaluate = async (method, args) => {
       // The client's watchdog bounds the call, re-armed while a GPU fallback
@@ -108,6 +112,7 @@ export async function runNeuralRequest(request, {
       if (backend !== network.backend) {
         backend = network.backend;
         changedBackend = true;
+        network.memory.clear();     // nothing a failed GPU said is worth keeping
         // The CPU has its own budget, and its own, lower minimum for a
         // search Move now is already waiting on. The simulations the GPU
         // gathered count towards it as they are, in batches of eight: a GPU
@@ -145,7 +150,7 @@ export async function runNeuralRequest(request, {
     };
     const result = await searchPosition(request.position,
       (...args) => evaluate('evaluate', args), {
-        simulations, signal,
+        simulations, signal, memory: network.memory,
         shouldStop: searchDone,
         batchSize: () => network.batchSize,
         // One call per batch of leaves: the GPU is nearly idle on a single

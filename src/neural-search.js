@@ -1,4 +1,6 @@
-// PUCT search for the browser, matching neural/gpu_mcts.py.
+// PUCT search for the browser, after neural/gpu_mcts.py, with two things
+// added that a player's device can use: what the rules prove costs no network
+// call, and neither does a position the previous move's search evaluated.
 //
 // The network alone answers from the current position; this looks ahead,
 // and the lookahead is where most of the strength is. On solved boards the
@@ -11,13 +13,20 @@
 // start from the network's per-action head rather than from nothing, which
 // is worth more than the simulation it would take to find out.
 //
+// Before the network is asked about a position, the rules are: a player who
+// can win on the spot has won, and one whose every move lets the other side
+// win on the spot has lost. Such results are passed up the tree as far as
+// they decide anything (decide). With the memory between moves that spares the
+// network a third of its work against an ordinary opponent, and at the same
+// number of simulations it plays better in Chaos (docs/NEURAL_CHAOS.md).
+//
 // A value is a win/draw/loss split collapsed to win minus loss. The search
 // keeps the splits as well, only to report them: the page shows how likely
 // each result is, which a single number cannot say. They never steer it.
 
 import {
   ACTION_DROP, ACTION_FLIP, ACTION_ROTATE_CW, ACTION_ROTATE_CCW,
-  applyAction, legalActions, otherPlayer, positionKey, resolveActionOutcome,
+  applyAction, immediateWinningActions, legalActions, otherPlayer, positionKey, resolveActionOutcome,
 } from './engine.js';
 import { FLIP, ROTATE_CW, ROTATE_CCW } from './neural-planes.js';
 import { throwIfAborted } from './async-control.js';
@@ -60,11 +69,10 @@ const WIN = Float64Array.of(1, 0, 0);
 const DRAW = Float64Array.of(0, 1, 0);
 const LOSS = Float64Array.of(0, 0, 1);
 
-/** A position the rules decided, as a split for the player to move in it.
- * `terminal` is the result for the player whose move ended the game. */
-function decided(terminal) {
-  if (terminal > 0) return LOSS;
-  return terminal < 0 ? WIN : DRAW;
+/** A result that is certain, as a split for the player it is a result for. */
+function certain(result) {
+  if (result > 0) return WIN;
+  return result < 0 ? LOSS : DRAW;
 }
 
 /** Writes the softmax of the three logits at `logits[from]` (loss, draw,
@@ -113,7 +121,15 @@ class Node {
     this.visits = new Float64Array(actions.length);
     this.valueSum = new Float64Array(actions.length);
     this.children = new Array(actions.length).fill(null);
-    this.terminal = new Array(actions.length).fill(undefined);
+    // What each action leads to for certain - 1, 0 or -1 for this node's
+    // mover - or null while that is open, and in how many plies the game
+    // is then over, for a win or a loss (decide).
+    this.terminal = new Array(actions.length).fill(null);
+    this.plies = new Uint8Array(actions.length);
+    // The node's own certain result, or null, and the edge that leads here.
+    this.result = null;
+    this.parent = null;
+    this.parentIndex = -1;
     // Edges whose child is being evaluated in the current batch. Selection
     // must not queue the same leaf twice, and the edge cannot be descended
     // through until its node exists.
@@ -129,14 +145,19 @@ class Node {
   }
 
   select() {
+    // A won position has nothing left to look at.
+    if (this.result === 1) return this.terminal.indexOf(1);
     let total = 0;
     for (let i = 0; i < this.visits.length; i += 1) total += this.visits[i];
     const explore = Math.sqrt(Math.max(1, total));
     let best = 0;
     let bestScore = -Infinity;
     for (let i = 0; i < this.actions.length; i += 1) {
+      const known = this.terminal[i];
+      // Nor has a lost move, while another is left.
+      if (known === -1 && this.result !== -1) continue;
       const seen = this.visits[i];
-      const q = seen > 0 ? this.valueSum[i] / seen : this.untried[i];
+      const q = known ?? (seen > 0 ? this.valueSum[i] / seen : this.untried[i]);
       const score = q + C_PUCT * this.prior[i] * explore / (1 + seen);
       if (score > bestScore) {
         best = i;
@@ -148,15 +169,48 @@ class Node {
 }
 
 /**
+ * Records that an action leads to `value` for certain, `plies` from now, and
+ * what follows for the positions above it: one winning move decides a
+ * position, and so does having every move decided. A node belongs to one line
+ * of play, so a draw by repetition on that line holds for it.
+ */
+function decide(node, index, value, plies) {
+  for (;;) {
+    node.terminal[index] = value;
+    node.plies[index] = plies;
+    if (node.result !== null || (value !== 1 && node.terminal.includes(null))) return;
+    // The first winning move, or every move: a draw if there is one, and
+    // otherwise the loss that takes longest.
+    node.result = value === 1 ? 1 : Math.max(...node.terminal);
+    if (!node.parent) return;
+    plies = 1 + (node.result === 1 ? plies : Math.max(...node.plies));
+    value = node.result === 0 ? 0 : -node.result;
+    index = node.parentIndex;
+    node = node.parent;
+  }
+}
+
+/**
  * Runs `simulations` from `position` and returns visits, mean action values
- * and discovered terminal outcomes, all values for the root player.
+ * and the outcomes that are certain, all values for the root player.
+ *
+ * `terminalValues` holds 1, 0 or -1 for an action whose result the rules
+ * decide, on the spot or through every reply below it, and null for any
+ * other; `terminalPlies` how many plies a certain win or loss takes. A certain
+ * result stands in for the mean everywhere: in `actionValues`, in `value` and
+ * in the splits.
+ *
+ * `options.memory` is a Map that carries the network's outputs from one search
+ * to the next. They depend only on the position and how often it has been
+ * seen, and where the opponent's reply was one the search expected, many are
+ * asked for again. The search leaves in it the outputs it used itself.
  *
  * Beside them come splits, each [win, draw, loss] for the root player:
  * `actionOutcomes` for each action - the per-action head's until a
  * simulation tries it - and `actionNetworkOutcomes`, the value head's for
  * the position each action leads to, or null where the network never
  * evaluated that position: no simulation tried the action, or the rules
- * decided where it leads (a win, a loss or a draw, by repetition too).
+ * decided it first (a win, a loss or a draw, by repetition too).
  *
  * The root's own splits go only to `onProgress(completed, simulations,
  * outcome, networkOutcome)`, after every batch: `outcome` is the mean over
@@ -184,6 +238,11 @@ export async function searchPosition(position, evaluate, options = {}) {
   const rootKey = positionKey(position.board, position.currentPlayer, connect, chaosMode);
   const history = new Map(position.repetitionCounts ?? []);
   if (!history.has(rootKey)) history.set(rootKey, 1);
+  const memory = options.memory ?? new Map();
+  const before = new Map(memory);
+  memory.clear();
+  const remember = (key, repeated, output) => { memory.set(`${key}|${repeated}`, output); };
+  const recall = (key, repeated) => memory.get(`${key}|${repeated}`) ?? before.get(`${key}|${repeated}`);
   let evaluations = 0;
   const evaluateNode = async (...args) => {
     throwIfAborted(signal);
@@ -219,13 +278,49 @@ export async function searchPosition(position, evaluate, options = {}) {
   };
   // A position already drawn, by repetition or a full board: the network is
   // not asked, and there is nothing to search.
-  const empty = () => ({ actions: [], visits: [], actionValues: [], terminalValues: [], policy: [], value: 0,
-    completedSimulations: 0, evaluations, actionOutcomes: [], actionNetworkOutcomes: [] });
+  const empty = () => ({ actions: [], visits: [], actionValues: [], terminalValues: [], terminalPlies: [], policy: [],
+    value: 0, completedSimulations: 0, evaluations, actionOutcomes: [], actionNetworkOutcomes: [] });
   if (history.get(rootKey) >= 3) return empty();
-  const root = await expand(position.board, position.currentPlayer, connect, chaosMode, evaluateNode,
-    Math.max(0, history.get(rootKey) - 1));
-  if (!root || root.actions.length === 0) return empty();
+  const rootActions = legalActions(position.board, chaosMode);
+  if (rootActions.length === 0) return empty();
+  const rootRepeated = Math.max(0, history.get(rootKey) - 1);
+  const rootOutput = recall(rootKey, rootRepeated) ?? await evaluateNode(
+    position.board, position.currentPlayer, rootActions, connect, chaosMode, rootRepeated);
+  const root = makeNode(position.board, position.currentPlayer, rootActions, rootOutput);
+  remember(rootKey, rootRepeated, rootOutput);
   root.outcomeSum = new Float64Array(root.actions.length * 3);
+
+  // What the rules say about a position before the network is asked, for the
+  // player to move in it: { value, plies }, or null when they leave it open. A
+  // win on the spot; or a loss, when every move completes a line for the other
+  // side or lets them complete one at once. A move that fills the board, or
+  // brings a position round for the third time, draws, so that is no loss.
+  // `counts` holds how often this line of play has seen each position.
+  const ruled = (board, mover, actions, counts) => {
+    if (immediateWinningActions(board, mover, connect, chaosMode).length > 0) return { value: 1, plies: 1 };
+    const opponent = otherPlayer(mover);
+    let plies = 1;
+    for (const action of actions) {
+      const next = step(board, connect, chaosMode, mover, action);
+      if (next.terminal === -1) continue;
+      if (next.terminal !== null
+          || immediateWinningActions(next.board, opponent, connect, chaosMode).length === 0
+          || (counts.get(positionKey(next.board, opponent, connect, chaosMode)) ?? 0) >= 2) return null;
+      plies = 2;
+    }
+    return { value: -1, plies };
+  };
+
+  const attach = ({ owner, index, key, repeated, actions, board, mover }, output) => {
+    const child = makeNode(board, mover, actions, output);
+    child.key = key;
+    child.parent = owner;
+    child.parentIndex = index;
+    owner.children[index] = child;
+    remember(key, repeated, output);
+    // The child's value is for its own mover, so this edge sees its negation.
+    return { value: -child.value, split: child.outcome };
+  };
 
   // Descends to one leaf, marking the edges it passes with a virtual loss so
   // the next descent in the same batch prefers a different branch. Returns
@@ -241,8 +336,8 @@ export async function searchPosition(position, evaluate, options = {}) {
       path.push([node, index]);
       node.visits[index] += VIRTUAL_LOSS;
       node.valueSum[index] -= VIRTUAL_LOSS;
-      if (node.terminal[index] !== undefined && node.terminal[index] !== null) {
-        return { path, value: node.terminal[index], split: decided(node.terminal[index]) };
+      if (node.terminal[index] !== null) {
+        return { path, value: node.terminal[index], split: certain(-node.terminal[index]) };
       }
       if (node.pending[index]) return { path, blocked: true };
       const child = node.children[index];
@@ -254,8 +349,8 @@ export async function searchPosition(position, evaluate, options = {}) {
       const outcome = step(node.board, connect, chaosMode, node.mover, node.actions[index]);
       if (!outcome) return { path, value: 0, split: DRAW };   // not actually playable
       if (outcome.terminal !== null) {
-        node.terminal[index] = outcome.terminal;
-        return { path, value: outcome.terminal, split: decided(outcome.terminal) };
+        decide(node, index, outcome.terminal, 1);
+        return { path, value: outcome.terminal, split: certain(-outcome.terminal) };
       }
       const nextPlayer = otherPlayer(node.mover);
       const key = positionKey(outcome.board, nextPlayer, connect, chaosMode);
@@ -263,14 +358,22 @@ export async function searchPosition(position, evaluate, options = {}) {
       // Nodes are not shared across paths: this edge always has the same
       // history, so a repetition draw can be cached just like a board-full draw.
       if (repetitions >= 3) {
-        node.terminal[index] = 0;
+        decide(node, index, 0, 1);
         return { path, value: 0, split: DRAW };
       }
       const actions = legalActions(outcome.board, chaosMode);
       if (actions.length === 0) return { path, value: 0, split: DRAW };
+      const rules = ruled(outcome.board, nextPlayer, actions, counts);
+      if (rules) {
+        decide(node, index, -rules.value, rules.plies + 1);
+        return { path, value: -rules.value, split: certain(rules.value) };
+      }
+      const leaf = { owner: node, index, key, actions, repeated: repetitions - 1,
+        board: outcome.board, mover: nextPlayer };
+      const output = recall(key, leaf.repeated);
+      if (output) return { path, ...attach(leaf, output) };
       node.pending[index] = 1;
-      return { path, leaf: { owner: node, index, key, actions, repeated: repetitions - 1,
-                             board: outcome.board, mover: nextPlayer } };
+      return { path, leaf };
     }
     // A depth cutoff is a leaf estimate, not an invented terminal draw.
     return { path, value: -node.value, split: node.outcome };
@@ -302,37 +405,56 @@ export async function searchPosition(position, evaluate, options = {}) {
     root.outcomeSum[at + 2] += turned ? split[0] : split[2];
   };
 
+  // An action's split: its certain result, or the mean over the simulations
+  // that tried it, or the per-action head's before any has.
+  const actionOutcome = (index) => {
+    if (root.terminal[index] !== null) return Array.from(certain(root.terminal[index]));
+    const count = root.visits[index];
+    const from = count > 0 ? root.outcomeSum : root.untriedOutcomes;
+    return [0, 1, 2].map((result) => from[index * 3 + result] / (count || 1));
+  };
+
   // The root's split so far: the mean over the simulations backed up, of
-  // which every round adds at least one. O(actions), as the page asks for it
-  // after every batch.
+  // which every round adds at least one, with a certain result counted as
+  // that result for every simulation that tried it. O(actions), as the page
+  // asks for it after every batch.
   const rootOutcome = () => {
     let total = 0;
     const outcome = [0, 0, 0];
     for (let i = 0; i < root.actions.length; i += 1) {
       total += root.visits[i];
-      for (let result = 0; result < 3; result += 1) outcome[result] += root.outcomeSum[i * 3 + result];
+      const known = root.terminal[i] === null ? null : certain(root.terminal[i]);
+      for (let result = 0; result < 3; result += 1) {
+        outcome[result] += known ? known[result] * root.visits[i] : root.outcomeSum[i * 3 + result];
+      }
     }
     for (let result = 0; result < 3; result += 1) outcome[result] /= total;
     return outcome;
   };
 
   let completed = 0;
-  while (completed < simulations) {
+  let stopped = false;
+  while (completed < simulations && !stopped) {
     throwIfAborted(signal);
-    if (completed > 0 && shouldStop(completed)) break;
     const target = Math.min(batchSize(), simulations - completed);
-    const settled = [];                       // { path, value, split } entries ready to back up
     const leaves = [];
     const blocked = [];
-    // Every descent either settles, produces a leaf, or is blocked; the
-    // attempt cap stops a tree that is entirely terminal or entirely queued
-    // from spinning.
-    for (let attempt = 0; settled.length + leaves.length < target
-                          && attempt < target * 4; attempt += 1) {
+    const settledBefore = completed;
+    // A round fills its batch with positions only the network can judge. A
+    // simulation that ends in a certain result, or in a position whose output
+    // is remembered, is backed up at once and costs nothing, so the next
+    // descent already knows it. The cap on blocked descents stops a tree that
+    // is entirely queued from spinning.
+    while (!stopped && leaves.length < target && completed + leaves.length < simulations
+           && blocked.length < target * 3) {
       const found = descend();
       if (found.blocked) blocked.push(found.path);
       else if (found.leaf) leaves.push(found);
-      else settled.push(found);
+      else {
+        backpropagate(found.path, found.value, found.split);
+        completed += 1;
+        stopped = shouldStop(completed);
+      }
     }
     // Awaiting the network is only a microtask on a synchronous backend,
     // which never lets a timer run. Yield a macrotask once per round - the
@@ -344,45 +466,46 @@ export async function searchPosition(position, evaluate, options = {}) {
       const outputs = await evaluateLeaves(leaves.map((entry) => entry.leaf));
       throwIfAborted(signal);
       for (let i = 0; i < leaves.length; i += 1) {
-        const { owner, index, key, actions, board, mover } = leaves[i].leaf;
-        owner.pending[index] = 0;
-        const next = makeNode(board, mover, actions, outputs[i]);
-        next.key = key;
-        owner.children[index] = next;
-        // The child's value is for its own mover, so this edge sees its negation.
-        settled.push({ path: leaves[i].path, value: -next.value, split: next.outcome });
+        const { path, leaf } = leaves[i];
+        leaf.owner.pending[leaf.index] = 0;
+        const { value, split } = attach(leaf, outputs[i]);
+        backpropagate(path, value, split);
       }
+      completed += leaves.length;
     }
     for (const path of blocked) release(path);
-    for (const { path, value, split } of settled) backpropagate(path, value, split);
     // A round starts with no edge queued, so its first descent settles or
     // finds a leaf; this only keeps a round that backed up nothing from
     // spinning forever.
-    if (settled.length === 0) break;
-    completed += settled.length;
+    if (completed === settledBefore) break;
     // The page keeps what it is given, so it gets a copy of the root's value
     // head, never the node's own array: one small array per batch.
-    if (onProgress) onProgress(Math.min(completed, simulations), simulations, rootOutcome(), Array.from(root.outcome));
+    if (onProgress) onProgress(completed, simulations, rootOutcome(), Array.from(root.outcome));
+    // Each count is put to the page once: here, or above as it was reached.
+    if (!stopped && leaves.length > 0) stopped = shouldStop(completed);
   }
 
   const visits = Array.from(root.visits);
   // At least one: the first round always runs and backs one up.
   const total = visits.reduce((sum, count) => sum + count, 0);
   let valueSum = 0;
-  for (let i = 0; i < visits.length; i += 1) valueSum += root.valueSum[i];
-  const shares = (from, at, count = 1) => [from[at] / count, from[at + 1] / count, from[at + 2] / count];
+  for (let i = 0; i < visits.length; i += 1) {
+    valueSum += root.terminal[i] === null ? root.valueSum[i] : root.terminal[i] * visits[i];
+  }
+  const actionValues = visits.map((count, index) => (
+    root.terminal[index] ?? (count > 0 ? root.valueSum[index] / count : null)));
   return {
     actions: root.actions,
     visits,
-    actionValues: visits.map((count, index) => (count > 0 ? root.valueSum[index] / count : null)),
-    // Keep rule-confirmed outcomes separate from even a confident estimate.
-    terminalValues: root.terminal.map((value) => value ?? null),
+    actionValues,
+    // Keep certain outcomes separate from even a confident estimate.
+    terminalValues: root.terminal,
+    terminalPlies: Array.from(root.plies),
     completedSimulations: total,
     evaluations,
     policy: visits.map((count) => count / total),
     value: valueSum / total,
-    actionOutcomes: visits.map((count, index) => (count > 0
-      ? shares(root.outcomeSum, index * 3, count) : shares(root.untriedOutcomes, index * 3))),
+    actionOutcomes: visits.map((_count, index) => actionOutcome(index)),
     // Only an evaluated position has a child node. Its split is for its own
     // mover, the root player's opponent, so its win is the root's loss.
     actionNetworkOutcomes: root.children.map((child) => (child
@@ -428,19 +551,15 @@ function makeNode(board, mover, actions, output) {
   return node;
 }
 
-async function expand(board, mover, connect, chaosMode, evaluate, repeated = 0) {
-  const actions = legalActions(board, chaosMode);
-  if (actions.length === 0) return null;
-  const output = await evaluate(board, mover, actions, connect, chaosMode, repeated);
-  return makeNode(board, mover, actions, output);
-}
-
-/** Take a discovered immediate win; otherwise maximize policy over non-losses.
- * A loss is eligible only when every action is a rule-confirmed loss.
- * Unknown/unvisited moves remain eligible, even with a pessimistic estimate. */
+/** Take a certain win, the quickest one; otherwise maximize policy over
+ * non-losses. A loss is eligible only when every action is a certain loss, and
+ * then the one that takes longest is played: the player opposite still has to
+ * find it. Unknown/unvisited moves remain eligible, even with a pessimistic
+ * estimate. */
 export function bestAction(result) {
   const hasNonLoss = result.actions.some((_, i) => result.terminalValues?.[i] !== -1);
   const { policy } = result;
+  const plies = (i) => result.terminalPlies?.[i] ?? 0;
   let best = -1;
   for (let i = 0; i < result.actions.length; i += 1) {
     if (hasNonLoss && result.terminalValues?.[i] === -1) continue;
@@ -449,6 +568,10 @@ export function bestAction(result) {
     const bestWins = result.terminalValues?.[best] === 1;
     if (wins !== bestWins) {
       if (wins) best = i;
+      continue;
+    }
+    if ((wins || !hasNonLoss) && plies(i) !== plies(best)) {
+      if (wins ? plies(i) < plies(best) : plies(i) > plies(best)) best = i;
       continue;
     }
     if (policy[i] > policy[best]

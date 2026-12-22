@@ -517,16 +517,16 @@ const BUDGET_MS = 1500;
 // a phone's WebAssembly two to nine simulations, which look barely past the
 // network's own choice, while sixteen follow the line the search prefers
 // about six plies deep (docs/NEURAL_CHAOS.md). A device too slow to fit them
-// into BUDGET_MS takes longer over its move instead - sixteen times its
+// into BUDGET_MS takes longer over its move instead - up to sixteen times its
 // evaluation time. A network that evaluates in batches has a higher floor
 // of its own (minimumSimulations).
 export const MIN_SIMULATIONS = 16;
 // A backend that evaluates its leaves in batches gets its floor in batches:
 // what this many full ones hold. A batch's leaves are chosen before any of
 // them is evaluated, so a search of few batches learns little from its own
-// results: on the strength fixture 16 simulations in batches of eight played
-// the only winning move in 48 of 60 positions, fewer than the network's
-// first choice alone (50), 32 played 52 and 64 played 57
+// results: on the strength fixture 16 simulations in batches of eight play
+// the only winning move in 50 of 60 positions, no more than the network's
+// first choice alone, 32 play 55 and 64 play 57
 // (docs/NEURAL_CHAOS.md). Batches of two would cost a GPU about as many
 // calls, each padded to a full batch (makeEvaluateMany), for a quarter of
 // the search.
@@ -538,11 +538,12 @@ const MIN_BATCHES = 8;
  * WebAssembly, which evaluates one position at a time, and 64 on WebGPU.
  * simulationsFor plans no fewer, and neither Move now nor an overrun stops
  * a search before them (neural-app.js). A GPU too slow for the budget pays
- * nine or ten calls a move where sixteen simulations took three or four:
- * the root's, then the batches, and the first batch holds only as many
+ * up to nine or ten calls a move where sixteen simulations took three or
+ * four: the root's, then the batches, and the first batch holds only as many
  * leaves as the root has moves. With fewer than eight, seven on the
- * standard board, the last simulations take one call more. Late in a game
- * it is fewer: a simulation that ends in a decided position needs no call.
+ * standard board, the last simulations take one call more. Later in a game
+ * it is fewer: a simulation that ends in a certain result, or in a position
+ * the last search evaluated, needs no call.
  */
 export function minimumSimulations(network) {
   return Math.max(MIN_SIMULATIONS, MIN_BATCHES * (network?.batchSize ?? 1));

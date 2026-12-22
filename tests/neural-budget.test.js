@@ -106,7 +106,11 @@ async function harness(t, { failAt = 1, cpuMs = 50, gpuBatchSize = 1, gpuMs = 1,
       });
       return outcome;
     },
-    async run({ shouldStop = () => false } = {}) {
+    // One move. Every one searches the same board, and what the network keeps of
+    // its last search would answer all of it, so that is forgotten first unless
+    // it is `remembered`.
+    async run({ shouldStop = () => false, remembered = false } = {}) {
+      if (!remembered) network.memory?.clear();
       let result;
       const fractions = [], searches = [];
       await appContext.runNeuralRequest({ controller: new AbortController(), position }, {
@@ -381,11 +385,12 @@ test('a fallback after Move now takes the CPU\'s minimum and still says the move
 
 // WebGPU evaluates eight leaves a call, and a batch runs whole. On a board
 // this small the first batch finds only four, so the batch that passes the
-// minimum ends past it: never before it, and less than one batch after.
+// minimum ends past it: never before it, and less than one batch after. Lines
+// that meet in a position the search has evaluated count without a call.
 test('Move now before the minimum on WebGPU ends with the batch that reaches it', async (t) => {
   const h = await harness(t, { failAt: Infinity, gpuBatchSize: 8, rules: { board: createBoard(4, 4), connect: 4 } });
   const { result, searches } = await h.run({ shouldStop: () => h.calls().gpu > 1 });
-  assert.deepEqual(h.calls().gpuBatchSizes, [4, ...new Array(8).fill(8)]);
+  assert.deepEqual(h.calls().gpuBatchSizes, [4, ...new Array(7).fill(8)]);
   assert.ok(result.nodes >= 64 && result.nodes < 64 + 8, `${result.nodes} simulations`);
   assert.equal(searches.at(-1).note, 'Moving after 64 simulations, the minimum, on webgpu');
 });
@@ -664,6 +669,34 @@ test('a GPU too slow for its minimum is held to it, move after move', async (t) 
     assert.equal(h.calls().gpu - calls, 9, 'the root and eight batches');
     assert.equal(next.elapsedMs, 9 * 500);
   }
+});
+
+// The network's outputs depend only on the position, so the next search
+// reuses what the last one asked for. A move later that is about a third of
+// its positions; the same board again is all of them.
+test('a position the last search evaluated is not sent to the network again', async (t) => {
+  const h = await harness(t, { failAt: Infinity, gpuBatchSize: 8, gpuMs: 500 });
+  const first = (await h.run()).result;
+  const calls = h.calls().gpu;
+  assert.equal(calls, 9);
+  const again = (await h.run({ remembered: true })).result;
+  assert.equal(h.calls().gpu, calls, 'nothing is asked twice');
+  assert.equal(again.nodes, 64, 'and the search is as long');
+  assert.deepEqual([again.evaluations, again.elapsedMs], [0, 0]);
+  assert.deepEqual(again.action, first.action);
+  // A search that asked nothing measures nothing: the budget stays as it was.
+  assert.equal(simulationsFor(h.network), 64);
+});
+
+test('what a failed GPU answered is forgotten with it', async (t) => {
+  // The GPU answers the root and one batch, then fails on the next.
+  const h = await harness(t, { failAt: 3, gpuBatchSize: 8 });
+  assert.equal((await h.run()).result.backend, 'wasm');
+  const asked = h.calls().cpu;
+  assert.ok(h.network.memory.size > 0 && h.network.memory.size <= asked, `${h.network.memory.size} outputs kept of ${asked}`);
+  // The same board again: the root was the GPU's answer, so the CPU gives its own.
+  await h.run({ remembered: true });
+  assert.ok(h.calls().cpu > asked);
 });
 
 test('the cap never cuts a search below its minimum', async (t) => {
