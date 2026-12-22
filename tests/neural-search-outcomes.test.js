@@ -97,19 +97,22 @@ async function runScenario(name) {
   return { result, progress };
 }
 
-// What the search decided before it kept win/draw/loss splits beside its
-// values: recorded from src/neural-search.js at be70bff. A split is only
-// reported, so every one of these must come out exactly as it did.
+// What the search decides, to the last bit: recorded on 2026-12-22, when it
+// began to use what the rules prove and to ask for no position twice. In the
+// two scenarios without a result to prove, the opening and the 64-ply line,
+// every number but the calls and the reports is still the one recorded at
+// be70bff, before it kept splits beside its values. A change that is not meant
+// to alter the search must leave all of them alone.
 const scalars = JSON.parse(readFileSync(new URL('./fixtures/neural-search-scalars.json', import.meta.url), 'utf8'));
 
 for (const name of Object.keys(SCENARIOS)) {
-  test(`the search decides as it did before it kept outcomes: ${name}`, async () => {
+  test(`the search decides as recorded: ${name}`, async () => {
     const { result, progress } = await runScenario(name);
     const expected = scalars[name];
     // Through JSON, as the recording went, so a value compares bit for bit.
     const same = (value) => JSON.parse(JSON.stringify(value));
-    for (const field of ['actions', 'visits', 'actionValues', 'terminalValues', 'completedSimulations', 'evaluations',
-      'policy', 'value']) {
+    for (const field of ['actions', 'visits', 'actionValues', 'terminalValues', 'terminalPlies', 'completedSimulations',
+      'evaluations', 'policy', 'value']) {
       assert.deepEqual(same(result[field]), expected[field], field);
     }
     assert.deepEqual(same(bestAction(result)), expected.best, 'the move');
@@ -274,8 +277,10 @@ for (const name of Object.keys(SCENARIOS)) {
     const mover = otherPlayer(position.currentPlayer);
     assert.equal(result.actionNetworkOutcomes.length, result.actions.length);
     result.actions.forEach((action, index) => {
-      // Never tried, or decided by the rules: the network never saw it.
-      if (result.visits[index] === 0 || result.terminalValues[index] !== null) {
+      // Never tried, or decided by the rules before the network was asked. One
+      // decided later, by the replies below it, keeps what the network said.
+      if (result.visits[index] === 0
+          || (result.terminalValues[index] !== null && result.actionNetworkOutcomes[index] === null)) {
         assert.equal(result.actionNetworkOutcomes[index], null, `action ${index}`);
         return;
       }

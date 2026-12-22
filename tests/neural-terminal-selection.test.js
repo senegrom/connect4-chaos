@@ -121,7 +121,8 @@ function drawOrLossPosition() {
 
 function misleadingNetwork() {
   // Strongly prefer the losing flip. The actual engine, not this evaluator,
-  // proves that the flip loses and the drop draws during the search.
+  // proves that the flip loses and the drop draws during the search. The
+  // first simulation goes to the flip and finds it lost: no other does.
   const policy = new Float32Array(13).fill(-40);
   policy[3] = Math.log(0.01);
   policy[10] = Math.log(0.99);
@@ -137,7 +138,7 @@ for (const [name, simulations, batchSize, stopAfter] of [
   ['batched', 16, 8, null],
   ['Move now', 128, 1, 16],
   ['batched Move now', 128, 8, 16],
-  ['minimum budget with unexplored alternatives', 2, 1, null],
+  ['two simulations', 2, 1, null],
 ]) {
   test(`${name}: actual search never selects the confirmed losing flip`, async () => {
     const position = drawOrLossPosition();
@@ -150,8 +151,8 @@ for (const [name, simulations, batchSize, stopAfter] of [
     const drop = result.actions.findIndex((action) => action.type === ACTION_DROP);
     const flip = result.actions.findIndex((action) => action.type === ACTION_FLIP);
     assert.equal(result.terminalValues[flip], -1);
-    assert.equal(result.terminalValues[drop], simulations === 2 ? null : 0);
-    assert.ok(result.policy[flip] > result.policy[drop], 'the losing move really has higher policy');
+    assert.equal(result.terminalValues[drop], 0, 'the second simulation already looks elsewhere, and finds the draw');
+    assert.equal(result.visits[flip], 1, 'the network\'s favourite is tried, and then left alone');
     const action = bestAction(result);
     assert.equal(action, result.actions[drop]);
     const applied = applyAction(position.board, action, position.currentPlayer);
