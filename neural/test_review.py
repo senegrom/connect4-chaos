@@ -361,9 +361,9 @@ class SelfPlayTests(unittest.TestCase):
             outcomes.append(outcome.clone())
             return child, outcome
 
-        def finish(planes, legal, policy, valid, outcome_final, end_ply, root=None):
+        def finish(planes, legal, policy, valid, outcome_final, end_ply, *searched):
             handed.update(valid=valid, final=outcome_final, end=end_ply)
-            return real_finish(planes, legal, policy, valid, outcome_final, end_ply, root)
+            return real_finish(planes, legal, policy, valid, outcome_final, end_ply, *searched)
 
         selfplay([(4, 4, 3, False), (4, 4, 3, True)], games=16, step=step,
                  sample_actions=flip_whenever_possible, _finish_shard=finish)
@@ -397,9 +397,9 @@ class SelfPlayTests(unittest.TestCase):
             searched.append((rep1.clone(), rep2.clone(), seen))
             return search_root(net, forward, board, rep1, rep2, sims, **kwargs)
 
-        def finish(planes, legal, policy, valid, outcome_final, end_ply, root=None):
+        def finish(planes, legal, policy, valid, outcome_final, end_ply, *searched):
             handed['valid'] = valid
-            return real_finish(planes, legal, policy, valid, outcome_final, end_ply, root)
+            return real_finish(planes, legal, policy, valid, outcome_final, end_ply, *searched)
 
         shard = selfplay([(4, 4, 3, False), (4, 4, 3, True)], games=16, search_root=search,
                          sample_actions=flip_whenever_possible, _finish_shard=finish)
@@ -430,11 +430,12 @@ class SelfPlayTests(unittest.TestCase):
         # The resume recipe also trains the value head towards these values
         # (-RootValueWeight 0.5): recorded negated or out of place, they would
         # pull it away from the outcome on every replay row.
-        values = []
+        values, actions = [], []
 
         def search(net, forward, board, rep1, rep2, sims, **kwargs):
             visits, value_sum, prior, net_value = search_root(net, forward, board, rep1, rep2, sims, **kwargs)
             values.append(root_value(visits, value_sum))
+            actions.append((visits.clone(), value_sum.clone()))
             return visits, value_sum, prior, net_value
 
         # Classic 4x4 games end within 16 plies, so none is capped, and the
@@ -445,6 +446,14 @@ class SelfPlayTests(unittest.TestCase):
         self.assertGreater(float(values.abs().max()), 0.5)
         # The shard stores them as float16.
         self.assertTrue(torch.allclose(shard['root_value'].float(), values, atol=1e-3))
+        # And each action's own value and visits, for the Q head.
+        visits, value_sum = (torch.cat(column) for column in zip(*actions))
+        self.assertEqual(shard['visits'].tolist(), visits.int().tolist())
+        self.assertTrue(bool(((visits == 0) & shard['legal']).any()), 'some legal moves were not tried')
+        tried = visits > 0
+        self.assertTrue(torch.allclose(shard['action_value'].float()[tried], (value_sum / visits.clamp(min=1))[tried],
+                                       atol=1e-3))
+        self.assertGreater(float(shard['action_value'][tried].abs().max()), 0.5)
 
     def test_a_won_position_is_worth_a_win_to_the_player_to_move(self):
         # The mover has two in column 0 of a classic 4x4 board, Connect 3, and

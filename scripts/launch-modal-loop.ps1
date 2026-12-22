@@ -2,15 +2,16 @@
 # Usage: scripts/launch-modal-loop.ps1 -Init <model on Volume> -Gen <first gen> [-K] [-Games] [-Steps] [-Batch] [-Lr]
 #        [-Window] [-MinNew] [-Sims] [-ArenaEvery] [-ArenaLag] [-Shapes] [-TargetSims] [-TargetShare] [-Entropy] [-QSeed 1|0]
 #        [-ReplayFraction 0.75] [-PolicyTarget visits|gumbel] [-RootValueWeight 0] [-ExactSubdir datasets-v3]
-#        [-UntilGen 0] [-Mirror]
+#        [-UntilGen 0] [-ActionValueWeight 0]
 # -Init and -Gen are required: without -Gen the driver trained "generation 0"
 # from any checkpoint, and an empty -Init shifted every argument after it.
-# -Gen must follow the lineage generation of -Init when it has one.
+# -Gen must follow the lineage generation of -Init when it has one. To resume a
+# run, name the generation and checkpoint its journal has reached; the driver
+# refuses any other and says which they are.
 # -ExactSubdir names the exact-table corpus on the Volume; the driver refuses
 # to start when it holds no training shards (docs/NEURAL_CHAOS.md has the recipe).
-# -Mirror copies every finished shard and checkpoint to $root (about 60 GB per
-# 50-generation block). Off by default: the Volume holds them all, and
-# `modal volume get connect4-tables models/<name>` fetches one when needed.
+# Shards and checkpoints stay on the Volume; `modal volume get connect4-tables
+# models/<name>` fetches one.
 # The Modal-environment interpreter comes from C4_MODAL_PYTHON (default D:\PyEnv\modal\Scripts\python.exe).
 param([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Init,
       [Parameter(Mandatory)][ValidateRange(0, 2147483647)][int]$Gen,
@@ -20,9 +21,8 @@ param([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Init,
       [int]$TargetSims = 0, [double]$TargetShare = 0.25, [double]$Entropy = 0, [int]$QSeed = 1,
       [double]$ReplayFraction = 0.75, [string]$PolicyTarget = 'visits', [double]$RootValueWeight = 0,
       [string]$ExactSubdir = 'datasets-v3', [ValidateRange(0, 2147483647)][int]$UntilGen = 0,
-      [switch]$Mirror)
+      [double]$ActionValueWeight = 0)
 $env:PYTHONIOENCODING = 'utf-8'; $env:PYTHONUTF8 = '1'
-$env:C4_MIRROR = if ($Mirror) { '1' } else { '0' }
 $root = if ($env:C4_NEURAL_ROOT) { $env:C4_NEURAL_ROOT } else { 'E:\tmp-claude\connect4-tools\neural' }
 # The driver creates this too, but the redirected stdout/stderr below need it first.
 New-Item -ItemType Directory -Force -Path $root | Out-Null
@@ -36,7 +36,7 @@ if ($running.Count -gt 0) {
     exit 1
 }
 if (Test-Path "$root\modal-loop.stop") { Remove-Item "$root\modal-loop.stop" }
-$args = @('-m', 'neural.modal_loop', $Init, "$Gen", "$K", "$Games", "$Steps", "$Batch", "$Lr", "$Window", "$MinNew", "$Sims", "$ArenaEvery", "$ArenaLag", $Shapes, "$TargetSims", "$TargetShare", "$Entropy", "$QSeed", "$ReplayFraction", $PolicyTarget, "$RootValueWeight", $ExactSubdir, "$UntilGen")
+$args = @('-m', 'neural.modal_loop', $Init, "$Gen", "$K", "$Games", "$Steps", "$Batch", "$Lr", "$Window", "$MinNew", "$Sims", "$ArenaEvery", "$ArenaLag", $Shapes, "$TargetSims", "$TargetShare", "$Entropy", "$QSeed", "$ReplayFraction", $PolicyTarget, "$RootValueWeight", $ExactSubdir, "$UntilGen", "$ActionValueWeight")
 # Start-Process joins that list with spaces and quotes nothing, so a value
 # with a space in it - -Shapes '6x7c4chaos, 6x7c4classic' - reached the driver
 # as two arguments, with every later one shifted by one, and an empty value

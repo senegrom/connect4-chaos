@@ -45,7 +45,8 @@ class TrainingSafetyTests(unittest.TestCase):
                    DISTILL_INIT_OPT=str(sidecar) if sidecar else "",
                    DISTILL_HOLDOUT_CONFIGS=holdouts, DISTILL_LR="0.001",
                    DISTILL_RESET_OPTIMIZER="1" if reset else "0",
-                   DISTILL_PROFILE_STEPS="0", DISTILL_PERSIST_OPTIMIZER="1", **(extra_env or {}))
+                   DISTILL_PROFILE_STEPS="0", DISTILL_PERSIST_OPTIMIZER="1")
+        env.update(extra_env or {})
         # The cleared environment must keep a hidden GPU hidden: a CUDA
         # initialisation inside would otherwise see every card, and torch
         # keeps that device count for the rest of the process.
@@ -310,6 +311,42 @@ class TrainingSafetyTests(unittest.TestCase):
                 probabilities = torch.softmax(values[0], dim=0)
                 expectation[weight] = float(probabilities[2] - probabilities[0])
         self.assertGreater(expectation["20"], expectation["0"] + 0.1, expectation)
+
+    def test_search_values_teach_the_q_head_on_boards_without_exact_rows(self):
+        # Self-play has no exact value for any move, so these boards never
+        # taught the Q head, which seeds the search of every one of them. The
+        # value the search found for a move does, by its visits, with the sign
+        # of the player to move, and moving with its column when the learner
+        # mirrors the board.
+        data = shard()
+        data["planes"][:, 0, 2:5, 1] = 10                                  # own pieces in column 1,
+        data["planes"][:, 1, 2:5, 3] = 10                                  # the opponent's in column 3
+        values, visits = torch.zeros(4, 13, dtype=torch.float16), torch.zeros(4, 13, dtype=torch.uint8)
+        values[:, 1], visits[:, 1] = 0.9, 20
+        values[:, 3], visits[:, 3] = -0.9, 20
+        values[:, 2] = 0.9                                                 # recorded, but never tried
+        replay = dict(data, source="selfplay", q_default=3, action_value=values, visits=visits)
+        del replay["q"]
+        expected = {}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            torch.manual_seed(3)
+            torch.save({"model": PolicyValueNet(4, 1, 4).state_dict(), "arch": (4, 1, 4)}, root / "parent.pt")
+            for weight in ("0", "20"):
+                checkpoint, log = self.train(root, f"weight-{weight}", parent=root / "parent.pt", data=replay,
+                                             steps=150, extra_env={"DISTILL_ALLOW_NO_EXACT": "1", "DISTILL_LR": "0.01",
+                                                                   "DISTILL_ACTION_VALUE_WEIGHT": weight})
+                self.assertIn("q 0.0000", log)
+                net = PolicyValueNet(4, 1, 4)
+                net.load_state_dict(checkpoint["model"])
+                planes, legal = replay["planes"][:1].float() / 10, replay["legal"][:1]
+                mirrored, _ = distill.mirror_batch(planes, legal)
+                with torch.no_grad():
+                    q = torch.softmax(net.eval()(torch.cat([planes, mirrored]), legal.expand(2, -1))[2], dim=2)
+                expected[weight] = (q[:, :, 2] - q[:, :, 0])
+        for row, (good, bad) in enumerate(((1, 3), (3, 1))):               # as recorded, then mirrored
+            self.assertGreater(float(expected["20"][row, good]), float(expected["20"][row, bad]) + 0.5, expected)
+            self.assertLess(abs(float(expected["0"][row, good] - expected["0"][row, bad])), 0.3, expected)
 
     def test_bad_model_buffers_are_checked_before_serialization(self):
         state = PolicyValueNet(4, 1, 4).state_dict()

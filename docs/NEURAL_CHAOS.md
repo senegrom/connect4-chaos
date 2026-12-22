@@ -93,8 +93,10 @@ solver tables.
   threefold rule is part of the game). Mover-relative throughout.
 - Action head: **13 masked actions** = 10 drop columns + flip + two
   rotations. Value head: 3-way win/draw/loss softmax. A per-action Q head
-  gives the search a first estimate for untried moves. Board-relative
-  mirror augmentation, the game's only symmetry.
+  gives the search a first estimate for untried moves. The exact tables
+  teach it on the solved boards; on the others self-play can, through the
+  values its searches found for each move (`-ActionValueWeight`, below).
+  Board-relative mirror augmentation, the game's only symmetry.
 
 ## Training loop
 
@@ -111,7 +113,11 @@ solver tables.
 - **Learner** (`neural/distill.py`) trains on the exact-table shards
   (from `neural/build_dataset.py`; 35% of each batch at the recipe's
   replay fraction of 0.65) plus a replay window of the newest self-play
-  positions, warm-starting from the previous generation.
+  positions, warm-starting from the previous generation. It leaves out the
+  tenth of the positions that `neural/data_split.py` reserves for tests, on
+  the boards that have an exact test set. Until 2026-12-22 it left them out
+  on every board, for nothing on some 400 of them, and the position after a
+  centre first drop on Chaos 6×7 was among them.
 - **Arena** (`neural/arena.py`) plays each fifth generation against the
   one five back over every board shape. Games come in pairs: the second
   replays the first's opening with the colours swapped, so each network
@@ -138,8 +144,9 @@ The training path keeps H100s busy rather than waiting on Python:
   records on the GPU, and compacts planes to uint8 before one host
   transfer per batch. Games that reach the ply cap are discarded, not
   scored as draws.
-- **Shards:** replay shards omit the constant Q tensor (`q_default=3`) and
-  store their train/validation partition once. Exact shards use the same
+- **Shards:** replay shards omit the constant Q tensor (`q_default=3`),
+  store their train/validation partition once, and keep the search's value
+  of the position and of each move, with the visits behind it. Exact shards use the same
   uint8 planes. Actors gzip their shards at level 1.
 - **Learner:** the learner keeps the corpus on the GPU when it fits, and
   otherwise copies each batch over from host memory. It trains in bf16 with
@@ -171,11 +178,12 @@ Every PyTorch checkpoint went with the Modal Volume on 2026-09-15; the
 newest weights left are the gen-504 export (`big504-808970a6d2.onnx`, fp16).
 `neural/import_onnx.py` turns an export back into a trainable checkpoint.
 The export has every BatchNorm folded into its convolution, so the import
-rebuilds each one: the convolution keeps the folded weight, and the
-normalisation after it is set from the per-channel mean and variance of that
-convolution's output over positions from cheap tactical playouts on every
-board shape, which keeps eval mode exact and makes train mode, which
-normalises by batch statistics, stay close to it. The export is the verified
+rebuilds each one: the convolution gets the folded filters back at the size
+they had in training, and the normalisation after it is set from the
+per-channel mean and variance of that convolution's output over positions
+from cheap tactical playouts on every board shape, which keeps eval mode
+exact and makes train mode, which normalises by batch statistics, stay close
+to it. The export is the verified
 copy `scripts/model-source.mjs` keeps under its digest in `.model-cache/`,
 fetched on first use by the strength test or the benchmark:
 
@@ -219,12 +227,15 @@ So 504 stays shipped. The run had handicaps that may explain this; none has
 been tested:
 - the import's optimizer reset;
 - the missing Chaos 6×6 and 5×7 samples (next section);
-- the size of the imported filters, found on 2026-12-22. Folding leaves the
-  tower's first convolutions at an RMS of 0.012, its second ones at 0.057,
-  and the import keeps them there. BatchNorm hides that from the output, but
-  an Adam step has a fixed size: at the run's 2e-4 each one moves the first
-  convolutions' weights by 1.6% of their size. Before resuming, the import
-  should rescale every filter and the normalisation after it to match.
+- the size of the imported filters, found and fixed on 2026-12-22. Folding
+  leaves the tower's first convolutions at an RMS of 0.012 and its second
+  ones at 0.057, and the import kept them there. BatchNorm hides that from
+  the output, but an Adam step has a fixed size: at the run's 2e-4 each one
+  moved the first convolutions' weights by 1.6% of their size. How far the
+  filters turned between generations 453 and 504, against how far the never
+  folded linear heads moved, puts their size in training at 0.107 for both,
+  so half of the tower trained at some ten times its old rate. The import
+  now restores that size (`FILTER_RMS` in `neural/import_onnx.py`).
 
 On 2026-09-25 everything from that run was deleted, on Modal and off it:
 its checkpoints (555 included), the exact corpus (`datasets-v3/`) and its
@@ -256,40 +267,31 @@ To resume from it:
      setting it cannot read, a checkpoint or corpus that is not on the
      Volume, a journal it will not take over, or an interpreter without
      `modal`.
+   - `-ActionValueWeight 0.5` is worth adding. It teaches the Q head from
+     the searches of self-play, by visits. Without it only the solved
+     boards teach that head, though it seeds every untried move on all 412:
+     in Chaos on 8×8, on 10×10 and on 8×8 at Connect 5 its error was larger
+     than that of simply taking the parent's value. New on 2026-12-22, and
+     not yet tried in a run.
    - With `replay-gpu/` empty, the first learner waits until the actors
-     have written a whole replay window of 4 million training rows: 4.4
-     million positions, since the window leaves out the one in ten that are
-     validation positions. That is about twenty-three runs of 8192 games and
-     $9. A learner with no replay would train on the exact rows alone, and
-     one with a partial window would repeat it for many epochs. The call
-     journal keeps the count, so a driver restarted part-way resumes the
-     wait rather than ending it.
-   - The driver waits only when `replay-gpu/` is empty, or when the journal
-     kept a count; it cannot count the positions in shards already there.
-     So `replay-gpu/` must be empty when the loop first starts, or hold a
-     whole window. One stray shard - a `--task selfplay-gpu` smoke run
-     without `--out-subdir`, say, about 90,000 rows for 4096 games - starts
-     the first learner at once, and at the recipe's settings that learner
-     draws each of those rows about 45 times. Removing the journal
-     part-way loses the count the same way.
-   - Between generations the journal keeps the `-MinNew` count as well.
-     Restarted with the `-Init` and `-Gen` it had reached, the driver
-     waits for the rest. A learner is in flight nearly all the time, so a
-     kill nearly always lands on one: a restart with that learner's
-     `-Init` and `-Gen` reattaches it, and once it has published, a
-     restart from its checkpoint at the next `-Gen` waits for the rest as
-     well, since the journal holds that learner and the checkpoint's
-     lineage names the one it was trained from. When the journal holds no
-     learner for that generation - it was trained by hand, say, while the
-     driver was stopped between generations - the driver waits for a whole
-     `-MinNew` count: that learner was spawned after the journal's last
-     count. From any other checkpoint or generation the driver starts a
-     new run, whose first learner is not held back.
-   - A restart spawns no learner until every actor it reattached has
-     answered a poll, so self-play that finished while the driver was down
-     counts towards the learner that trains on it. That takes one pass,
-     about 10 s. Through an outage it takes until Modal answers, or an
-     hour at most.
+     have written a whole replay window of 4 million positions: about
+     twenty-one runs of 8192 games and $8. A learner with no replay would
+     train on the exact rows alone, and one with a partial window would
+     repeat it for many epochs. The driver waits only when `replay-gpu/` is
+     empty at a run's start; it cannot count the positions in shards already
+     there. One stray shard - a `--task selfplay-gpu` smoke run without
+     `--out-subdir`, say, about 90,000 rows for 4096 games - starts the first
+     learner at once, and at the recipe's settings that learner draws each of
+     those rows about 45 times.
+   - The journal, `modal-loop.calls.json` beside the log, is the run: the
+     generation and checkpoint it has reached, the fresh positions counted,
+     and every call in flight. To resume a run however it ended, start it
+     with that generation and checkpoint. The driver refuses any other and
+     names the two, so this command line cannot start again from 504 once
+     the run has moved on, as it silently did until 2026-12-22. To start
+     another run, remove the file.
+   - The workspace's spend limit stops the loop like the stop file: the
+     calls in flight are collected and nothing more is submitted.
    - `-UntilGen` stops the loop once that generation is published: the
      self-play still running is cancelled, and the arena due at that
      generation still plays.
@@ -326,17 +328,20 @@ uniformly over its reachable states, 25,000 positions to a shard:
 
 Chaos 6×6 (`-0000` to `-0015`) and 5×7 (`-0000` to `-0013`) were not drawn.
 Sampling a 360-500 GB table through a 32 GB Modal container ran at a few
-positions a second. To draw them locally from the solved tables:
-1. Rebuild any stale rank sidecars with `scripts/build-pair-rank-sidecars.py`.
-2. Run `python -m neural.build_dataset <out> <samples> <dir>:R:C:4:chaos`
-   from local SSD. `DATASET_START_INDEX` numbers the first shard.
+positions a second. The solved tables of all fifteen boards were kept off
+Modal, and any of them can be sampled locally without solving it again, some
+200 positions a second on one core (measured on Chaos 5×5):
+1. Unpack the board, and rebuild any stale rank sidecars with
+   `scripts/build-pair-rank-sidecars.py`.
+2. Run `python -m neural.build_dataset <out> <samples> <dir>:R:C:K:M` from
+   local SSD. `DATASET_START_INDEX` numbers the first shard. Stopped and
+   started again, it goes on after the shards it has finished.
 3. Upload each shard into the corpus with `modal volume put connect4-tables
    <shard> datasets-v3/`.
 
 Shard `-0000` of each board is its held-out shard, sampled only from the
 positions `neural/data_split.py` reserves; every later shard avoids them.
-The solved tables were archived off Modal on 2026-09-24. On Modal, the
-corpus is built per board in the order below. Every command is `modal run
+On Modal, the corpus is built per board in the order below. Every command is `modal run
 neural/modal_app.py` from the Modal environment, and `M` is `chaos` or
 `classic`:
 
@@ -358,8 +363,9 @@ neural/modal_app.py` from the Modal environment, and `M` is `chaos` or
    positions a board), spawned for the thirteen boards in the table at once
    by a local script.
 
-A dataset call seeds its sampler from its start index, so the
-same commands on the same tables draw the same positions. Without
+Each shard is drawn from a seed made of its board and number, so the same
+tables give the same shards whoever draws them, and a call that Modal
+preempts and starts again keeps the shards it had finished. Without
 `--out-subdir` both `prepare` and `dataset` write to `datasets/`, which the
 learner does not read unless pointed at it.
 

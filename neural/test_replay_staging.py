@@ -43,7 +43,7 @@ class ReplayStagingTests(unittest.TestCase):
         cls.eligible = [s for s in shapes if not validation_mask(shard([s])['planes'])[0]]
         cls.reserved = next(s for s in shapes if validation_mask(shard([s])['planes'])[0])
 
-    def invoke(self, newest, *, holdout='', window=8, older=None, corrupt=False, same_time=False):
+    def invoke(self, newest, *, holdout='', window=8, older=None, corrupt=False, same_time=False, tested=True):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             tables = root / 'tables'
@@ -51,6 +51,9 @@ class ReplayStagingTests(unittest.TestCase):
             exact = tables / 'exact'; exact.mkdir()
             archive = tables / 'replay'; archive.mkdir()
             torch.save(shard([self.eligible[0]] * 8), exact / 'exact-0001.pt')
+            if tested:
+                r, c, k, _ = self.reserved
+                torch.save(shard([self.reserved] * 2, split='validation'), exact / f'{r}x{c}c{k}classic-0000.pt')
             net = PolicyValueNet(4, 1, 4)
             initial = net.stem[0].weight.detach().clone()
             torch.save({'model': net.state_dict(), 'arch': (4, 1, 4)}, models / 'init.pt')
@@ -143,6 +146,15 @@ class ReplayStagingTests(unittest.TestCase):
         older = replay([self.eligible[0]] * 8, marker=0.5)['root_value'].tolist()
         self.assertEqual(len(set(seen['roots'][-2:])), 2)
         self.assertLessEqual(set(seen['roots'][-2:]), set(older))
+
+    def test_reserved_positions_train_on_a_board_without_a_test_set(self):
+        # Nothing is ever measured on them there, and one in ten rows of
+        # nearly every board used to be lost.
+        result, seen = self.invoke(replay([self.reserved] * 8), tested=False)
+        self.assertEqual((result['replay_positions'], result['replay_shards'], result['excluded_shards']), (8, 1, 0))
+        self.assertEqual(seen['files'], ['gpu-sp-a-new.pt'])
+        kept, _ = self.invoke(replay([self.reserved] * 8), tested=True)
+        self.assertEqual((kept['replay_positions'], kept['replay_shards'], kept['excluded_shards']), (8, 1, 1))
 
     def test_eligible_newest_shard_alone_fills_the_window(self):
         result, seen = self.invoke(replay([self.eligible[0]] * 12), window=8)
@@ -419,7 +431,8 @@ class ReplayStagingTests(unittest.TestCase):
                       random_plies=2, q_seed=False, policy_target='gumbel')
                 learn(6, 'a.pt', steps=7, batch=9, lr=3e-4, replay_fraction=0.6, replay_window=250,
                       exact_subdir='exact', replay_subdir='replay', profile_steps=2, entropy_bonus=0.2,
-                      root_value_weight=0.4, allow_no_exact=True, holdout_configs='4x4c3classic', warmup_steps=5)
+                      root_value_weight=0.4, allow_no_exact=True, holdout_configs='4x4c3classic', warmup_steps=5,
+                      action_value_weight=0.7)
                 # A switch has two values, so four of the five above are off
                 # together, where two that traded variables would not show.
                 # Turned one at a time from its default, each must move its
@@ -440,7 +453,8 @@ class ReplayStagingTests(unittest.TestCase):
             PYTHONPATH='/repo', DISTILL_INIT=f'{root}/models/a.pt', DISTILL_INIT_OPT=str(root / 'models' / 'a.pt.opt'),
             DISTILL_SEED='6', DISTILL_LR='0.0003', DISTILL_REPLAY_FRACTION='0.6', DISTILL_REPLAY_WINDOW='250',
             DISTILL_PROFILE_STEPS='2', DISTILL_ENTROPY_BONUS='0.2', DISTILL_HOLDOUT_CONFIGS='4x4c3classic',
-            DISTILL_ROOT_VALUE_WEIGHT='0.4', DISTILL_ALLOW_NO_EXACT='1', DISTILL_WARMUP_STEPS='5'))
+            DISTILL_ROOT_VALUE_WEIGHT='0.4', DISTILL_ACTION_VALUE_WEIGHT='0.7', DISTILL_ALLOW_NO_EXACT='1',
+            DISTILL_WARMUP_STEPS='5'))
         for (switch, variable), (_, env) in zip(switches.items(), turned, strict=True):
             moved = {name for name in env.keys() | default_env.keys() if env.get(name) != default_env.get(name)}
             self.assertEqual(moved, {variable}, switch)

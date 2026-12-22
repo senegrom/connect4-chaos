@@ -252,7 +252,7 @@ class NativeTableDatasetTests(unittest.TestCase):
             last.write_bytes(data)
             output = root / 'dataset'; output.mkdir()
             with self.assertRaises(ValueError), patch.object(torch, 'save') as save:
-                build(output, 1, f'{source}:4:4:4:classic', 4, 1)
+                build(output, 1, f'{source}:4:4:4:classic', 1)
             save.assert_not_called()
             self.assertEqual(list(output.iterdir()), [])
 
@@ -266,7 +266,8 @@ class NativeTableDatasetTests(unittest.TestCase):
                     if (r, c) == (4, 4):
                         self.assertEqual(table.value_of(empty_state(r, c)), 1 if k == 3 else 0)
                     expected = []
-                    rng = random.Random(4)
+                    # The builder's own seed for this board's shard 1.
+                    rng = random.Random(f"{r}x{c}c{k}{'chaos' if chaos else 'classic'}-1")
                     while len(expected) < 8:
                         state, value = table.sample_state(rng)
                         if not state_is_validation(state, k, chaos):

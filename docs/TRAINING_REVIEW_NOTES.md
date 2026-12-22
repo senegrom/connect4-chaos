@@ -1067,3 +1067,77 @@ the run on 2.14.1 gave 0.79-0.86, and it again picked the fp32 move on all
 567 boards with a clear one, so both factors still stand. The deployed app
 is still the one built with torch 2.14.1; the next `modal deploy` builds
 both images with 2.15.0.
+
+## After the 2026-12-22 review
+
+What a fresh look at the training code found, and what was done about it. No
+training ran, so what the two learning changes are worth is not known. The
+rules of the driver that earlier sections describe were replaced where this
+one says so.
+
+### Learning
+
+- **The import gives filters back their size.** Folding a BatchNorm into the
+  convolution before it leaves small filters, and an Adam step has a size of
+  its own: the 505-555 run trained half of the tower at some ten times its
+  old rate. `neural/import_onnx.py` now sets every filter to the size it had
+  in training (`FILTER_RMS`, with how it was measured) and the normalisation
+  to match. Eval mode is unchanged.
+- **Self-play teaches the Q head.** Each shard keeps the search's value of
+  every move it tried and the visits behind it, and the learner can pull the
+  Q head towards them (`-ActionValueWeight`, `DISTILL_ACTION_VALUE_WEIGHT`;
+  0, the default, leaves the loss as it was). Only the solved boards taught
+  the head before, though it seeds the search on all 412.
+- **Reserved positions are withheld only where something is tested on them.**
+  The learner drops a reserved replay row on the boards that have an exact
+  test set (`distill.tested_boards`, by their `-0000` shards) and trains on
+  it everywhere else. The mask is still written on every row, so shards keep
+  their format.
+
+### The corpus
+
+A `dataset` or `prepare` call that Modal preempted could never finish: started
+again from the top, it refused its own shards. It now keeps a finished shard
+and goes on, and since each shard is drawn from a seed of its own, the corpus
+comes out the same. A shard with another number of rows is still refused.
+
+### The driver
+
+- **The journal is the run.** It holds the generation and checkpoint reached
+  beside the count and the calls in flight, and a start that names any other
+  is refused. The documented launch line, run once more after a stop between
+  generations, used to train generation 505 from 504 again although the
+  journal named the generation reached. This replaces the rules that guessed
+  from a start's arguments how it continued the last one: reattaching or
+  cancelling a learner by its generation, resuming the pacing through a
+  checkpoint's lineage, and telling apart the counts kept with and without a
+  learner in flight. A journal of the old format is refused.
+- **Calls are read before anything is submitted**, in every pass. That alone
+  makes self-play which finished while the driver was down count towards the
+  learner that trains on it, in place of a hold with limits of its own.
+- **Only Modal's answer gives a call up.** Whatever else a poll raises is this
+  client failing to reach Modal, so the call stays tracked. An error of a
+  class the driver did not know, an expired token among them, used to drop a
+  live call. A call with no result past its ceiling is cancelled once and
+  released; the turns, retries and grace periods for cancels that fail are
+  gone, since Modal's own timeout ends such a call.
+- **The workspace's spend limit stops the loop.** It counted as a passing rate
+  limit: the last run was refused 408 times over some hours, and would have
+  gone on spending unattended once the limit lifted.
+- **A journal that cannot be written** - on Windows, while a reader or a virus
+  scanner holds the file - is written on the next pass instead of ending the
+  driver.
+- **Mirroring** shards and checkpoints to the local disk (`-Mirror`) is gone;
+  nothing used it, and `modal volume get` fetches a file.
+
+The driver went from 1,108 lines to about 720. `neural/test_modal_functions.py`
+runs the bodies of the functions that build tables and shards, play and
+measure, which no test did, and every fault the review planted there and in
+the driver is now caught.
+
+### torch 2.16.0
+
+`neural/requirements.txt` moved to torch 2.16.0 and onnx 1.24.0 on 2026-12-22.
+CI tests both on the CPU. The deployed app was built with torch 2.15.0, so
+the GPU tests (docs/NEURAL_CHAOS.md, "Resuming from the shipped network") come
+before the next `modal deploy`, which builds with the new versions.

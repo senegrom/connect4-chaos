@@ -15,7 +15,10 @@ Usage:
       <dir:rows:cols:connect:mode> [...]   (mode: chaos | classic)
 
 DATASET_START_INDEX numbers the first shard (default 0); set it past
-the shards a config already has to extend it rather than overwrite it.
+the shards a config already has to extend it. A shard that is already there
+is kept: a call that was interrupted - Modal restarts a preempted one from
+the top - goes on after its last whole shard, and since each shard is drawn
+from a seed of its own, it writes the corpus it would have written.
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ from .data_split import SPLIT_VERSION, state_is_validation
 SHARD = 25_000
 
 
-def build(out_dir: Path, samples: int, spec: str, seed: int, start_index: int = 0) -> None:
+def build(out_dir: Path, samples: int, spec: str, start_index: int = 0) -> None:
     directory, rows, columns, connect, mode = spec.rsplit(":", 4)
     rows, columns, connect = int(rows), int(columns), int(connect)
     if mode not in ('classic', 'chaos'):
@@ -43,23 +46,32 @@ def build(out_dir: Path, samples: int, spec: str, seed: int, start_index: int = 
     chaos = mode == 'chaos'
     with PairTable(directory, rows, columns, connect, chaos=chaos) as table:
         table.validate()
-        rng = random.Random(seed)
         tag = f"{rows}x{columns}c{connect}{mode}"
 
         done = 0
         # Shards are numbered from start_index, so a later run extends a config
         # instead of rewriting it (shard 0000 of each config is the held-out
-        # evaluation set and must never be regenerated). The seed moves with the
-        # index for fresh sampling, but only the stable position partition makes
-        # appended training shards disjoint from validation (including mirrors).
+        # evaluation set and must never be regenerated). A shard's seed is its
+        # board and number, but only the stable position partition makes
+        # training shards disjoint from validation (including mirrors).
         shard_index = start_index
         started = time.time()
         while done < samples:
             out = out_dir / f"{tag}-{shard_index:04d}.pt"
-            if out.exists():
-                raise SystemExit(f"{out} already exists; set DATASET_START_INDEX past the existing shards")
             validation = shard_index == 0
             count = min(SHARD, samples - done)
+            if out.exists():
+                # Shards appear whole (see below), so this one is finished -
+                # unless an earlier call ended on it with fewer rows.
+                rows_there = len(torch.load(out, map_location="cpu", weights_only=True, mmap=True)["wdl"])
+                if rows_there != count:
+                    raise SystemExit(f"{out} already exists with {rows_there} rows, not {count}; "
+                                     "set DATASET_START_INDEX past the existing shards")
+                print(f"[{tag}] {out.name} is already there", flush=True)
+                done += count
+                shard_index += 1
+                continue
+            rng = random.Random(f"{tag}-{shard_index}")
             planes = torch.zeros((count, 7, 10, 10), dtype=torch.uint8)
             legal = torch.zeros((count, 13), dtype=torch.bool)
             policy = torch.zeros((count, 13), dtype=torch.float32)
@@ -108,9 +120,8 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     samples = int(sys.argv[2])
     start_index = int(os.environ.get("DATASET_START_INDEX", "0"))
-    for index, spec in enumerate(sys.argv[3:]):
-        build(out_dir, samples, spec, seed=977 + index + 7919 * start_index,
-              start_index=start_index)
+    for spec in sys.argv[3:]:
+        build(out_dir, samples, spec, start_index)
     print("dataset complete")
 
 

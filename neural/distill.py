@@ -8,8 +8,11 @@ the W/D/L head against the exact value or the game's outcome, and
 cross-entropy of the per-action Q head against the exact value of every
 legal action (exact rows only). Optional terms: the squared error between
 the value head's expectation and the search's root value on self-play rows
-(DISTILL_ROOT_VALUE_WEIGHT), and a bonus on the policy's entropy
-(DISTILL_ENTROPY_BONUS). Reports, per held-out board, pooled over its
+(DISTILL_ROOT_VALUE_WEIGHT), the same between the Q head's expectation of
+each action and the value the search found for it, by its visits
+(DISTILL_ACTION_VALUE_WEIGHT) - what teaches the Q head on the boards no
+solver has covered, where the search seeds every untried move from it all the
+same - and a bonus on the policy's entropy (DISTILL_ENTROPY_BONUS). Reports, per held-out board, pooled over its
 shards, value accuracy and two blunder rates: the policy argmax's and the
 Q-argmax's (choosing the action whose predicted outcome distribution has
 the best expectation).
@@ -32,10 +35,11 @@ from .model import PolicyValueNet, checkpoint_arch
 from .training_provenance import training_provenance
 from .optimizer_recovery import require_finite_model, restore_optimizer
 from .training_config import parse_shape_spec
-from .data_split import SPLIT_CHUNK, SPLIT_VERSION, select_samples
+from .data_split import SAMPLE_FIELDS, SPLIT_CHUNK, SPLIT_VERSION, select_samples
 
-def mirror_batch(planes, legal, policy, q):
-    """Mirror each board about its own centre.
+def mirror_batch(planes, *per_action):
+    """Mirror each board about its own centre, and every (N, 13) tensor of
+    its actions with it.
 
     Boards sit left-aligned on the 10-wide canvas, so flipping the canvas
     would slide a narrow board to the right edge and hand the network an
@@ -52,7 +56,7 @@ def mirror_batch(planes, legal, policy, q):
     planes = planes.gather(3, source[:, None, None, :].expand_as(planes))
     transforms = torch.tensor([10, 12, 11], device=device)[None, :].expand(len(planes), 3)
     order = torch.cat([source, transforms], dim=1)
-    return planes, legal.gather(1, order), policy.gather(1, order), q.gather(1, order)
+    return planes, *(values.gather(1, order) for values in per_action)
 
 
 def require_current_format(shard, where):
@@ -84,19 +88,33 @@ def decode_planes(planes):
     return planes.half() / 10
 
 
-def without_heldout_positions(shard, holdout_shapes):
-    """Filter by encoded rules, not filenames or a game's starting orientation."""
-    planes = shard["planes"]
+def on_boards(planes, shapes):
+    """Which rows lie on one of these boards, by their encoded rules. A Chaos
+    board counts on either side: a rotation turns it."""
     rows = (planes[:, 2, :, 0] > 0).sum(dim=1)
     cols = (planes[:, 2, 0, :] > 0).sum(dim=1)
     connects = planes[:, 3, 0, 0].long()          # plane 3 holds connect / 10
     chaos = planes[:, 4, 0, 0] > 0
-    keep = torch.ones(len(planes), dtype=torch.bool)
-    for r, c, k, mode in holdout_shapes:
+    found = torch.zeros(len(planes), dtype=torch.bool)
+    for r, c, k, mode in shapes:
         shape = (rows == r) & (cols == c)
         if mode:
             shape |= (rows == c) & (cols == r)
-        keep &= ~(shape & (connects == k) & (chaos == mode))
+        found |= shape & (connects == k) & (chaos == mode)
+    return found
+
+
+def tested_boards(directories):
+    """The boards with an exact test set: a validation shard, <board>-0000.pt,
+    in one of these directories."""
+    return sorted({shape for directory in directories
+                   for path in Path(directory).glob("*-0000.pt")
+                   for shape in parse_shape_spec(path.name.removesuffix("-0000.pt"))})
+
+
+def without_heldout_positions(shard, holdout_shapes):
+    """Filter by encoded rules, not filenames or a game's starting orientation."""
+    keep = ~on_boards(shard["planes"], holdout_shapes)
     if bool(keep.all()):
         return shard
     if not bool(keep.any()):
@@ -105,21 +123,23 @@ def without_heldout_positions(shard, holdout_shapes):
 
 
 def filtered_chunks(shard, holdout_shapes, *, validation=False, limit=None, seed=None,
-                    trusted_partition=False):
+                    tested=None):
     """Yield bounded, aligned chunks of the rows this split may use.
 
-    Replay rows carry their position partition; an exact shard declares its
-    split as a whole, and its readers pass `trusted_partition`. Rows of the
-    boards in holdout_shapes are dropped from every training read, whatever
-    their partition; validation reads keep them.
+    An exact shard is one split as a whole, which its reader checks. A replay
+    row carries its position's partition, and is left out of training when
+    that is reserved on one of the `tested` boards, those with an exact test
+    set (tested_boards). On the others nothing is ever measured on it: they
+    used to lose the same tenth, the position after a centre first drop on
+    Chaos 6x7 among it. Rows of the boards in holdout_shapes are dropped from
+    every training read, whatever their partition; validation reads keep them.
     A `limit` below the eligible count keeps the first `limit` rows or, given
     a `seed`, a seeded uniform subset of them. Replay takes the subset: a
     self-play shard stores its rows ply by ply, so its tail - what the replay
     window used to keep of its oldest, partly used shard - is the late game
     alone.
     """
-    chunks = _eligible_chunks(shard, holdout_shapes, validation=validation,
-                              trusted_partition=trusted_partition)
+    chunks = _eligible_chunks(shard, holdout_shapes, validation=validation, tested=tested)
     if limit is None:
         yield from chunks
         return
@@ -150,7 +170,7 @@ def filtered_chunks(shard, holdout_shapes, *, validation=False, limit=None, seed
             yield select_samples(chunk, rows)
 
 
-def _eligible_chunks(shard, holdout_shapes, *, validation, trusted_partition):
+def _eligible_chunks(shard, holdout_shapes, *, validation, tested):
     """Every row of the shard this split may use, in bounded aligned chunks,
     filtered one chunk at a time as the caller asks for them."""
     count = len(shard["planes"])
@@ -160,19 +180,16 @@ def _eligible_chunks(shard, holdout_shapes, *, validation, trusted_partition):
     if "q" in shard and len(shard["q"]) != count:
         raise ValueError("Misaligned Q targets in shard")
     require_current_format(shard, "shard")
+    if shard.get("source") == "selfplay" and tested is None:
+        raise ValueError("a self-play shard is read with the boards that have an exact test set")
     for start in range(0, count, SPLIT_CHUNK):
         chunk = select_samples(shard, slice(start, min(start + SPLIT_CHUNK, count)))
         if not validation and holdout_shapes:
             chunk = without_heldout_positions(chunk, holdout_shapes)
             if chunk is None:
                 continue
-        if not trusted_partition:
-            # Self-play's rows carry their split; an exact shard declares its
-            # own, and its readers trust that (trusted_partition).
-            if "validation" not in chunk:
-                raise ValueError("An exact shard's split is its own: read it with trusted_partition")
-            reserved = chunk["validation"].bool()
-            keep = reserved if validation else ~reserved
+        if shard.get("source") == "selfplay":
+            keep = ~(chunk["validation"].bool() & on_boards(chunk["planes"], tested))
             if not bool(keep.any()):
                 continue
             if not bool(keep.all()):
@@ -205,7 +222,8 @@ def load_shards(shard_dirs, seed=0):
     if window < 0:
         raise ValueError("DISTILL_REPLAY_WINDOW must be non-negative")
     train, held, replay_shards = [], [], []
-    for shard_dir in str(shard_dirs).split(";"):
+    directories = str(shard_dirs).split(";")
+    for shard_dir in directories:
         # A glob of a missing directory is empty, not an error: a misnamed
         # exact corpus used to train on replay alone with the Q loss at zero.
         if not shard_dir.strip():
@@ -225,20 +243,21 @@ def load_shards(shard_dirs, seed=0):
             if path.stem.endswith("0000"):
                 if declared != "validation":
                     raise ValueError(f"{path} declares {declared!r}, expected validation")
-                held.extend(filtered_chunks(shard, holdout_shapes, validation=True, trusted_partition=True))
+                held.extend(filtered_chunks(shard, holdout_shapes, validation=True))
             elif not whole_board_held:
                 if declared != "train":
                     raise ValueError(f"{path} declares {declared!r}, expected train")
-                train.extend(filtered_chunks(shard, holdout_shapes, trusted_partition=True))
+                train.extend(filtered_chunks(shard, holdout_shapes))
     # Visit newest replay first and stop at the position budget: no whole-shard
     # overshoot or full-archive copies. The one shard the budget cuts through
     # is filtered in full and contributes a seeded sample of its rows.
     replay_shards.sort(key=lambda s: s["mtime"], reverse=True)
+    tested = tested_boards(directories)
     total = 0
     for shard in replay_shards:
         if total >= window:
             break
-        for chunk in filtered_chunks(shard, holdout_shapes, limit=window - total, seed=seed):
+        for chunk in filtered_chunks(shard, holdout_shapes, limit=window - total, seed=seed, tested=tested):
             train.append(chunk)
             total += len(chunk["planes"])
     if replay_shards:
@@ -403,6 +422,8 @@ def main() -> None:
     wdl = torch.empty((total,), dtype=torch.uint8)
     q = torch.full((total, 13), 3, dtype=torch.uint8)
     root = torch.full((total,), 2.0, dtype=torch.float32)      # 2 = no search value recorded
+    action_value = torch.zeros((total, 13), dtype=torch.float16)
+    visits = torch.zeros((total, 13), dtype=torch.uint8)       # 0 = the search did not try it
     cursor = 0
     replay_flags = []
     for shard in train:
@@ -415,9 +436,12 @@ def main() -> None:
             q[cursor:cursor + count] = shard["q"].to(torch.uint8)
         if "root_value" in shard:
             root[cursor:cursor + count] = shard["root_value"].float()
+        if "visits" in shard:
+            action_value[cursor:cursor + count] = shard["action_value"]
+            visits[cursor:cursor + count] = shard["visits"]
         replay_flags.append(torch.full((count,), shard.get("source") == "selfplay"))
         cursor += count
-        for key in ("planes", "legal", "policy", "wdl", "q", "validation", "root_value"):
+        for key in SAMPLE_FIELDS:
             if key in shard:
                 shard[key] = None
 
@@ -473,6 +497,14 @@ def main() -> None:
         raise ValueError("DISTILL_ROOT_VALUE_WEIGHT must not be negative")
     if root_value_weight:
         print(f"root value weight {root_value_weight:g} on the search value of self-play rows", flush=True)
+    # Weight of the squared error between the Q head's expectation of each
+    # action and the value the search found for it, averaged over the visits
+    # behind those values. Zero = off: then only exact rows teach the head.
+    action_value_weight = float(os.environ.get("DISTILL_ACTION_VALUE_WEIGHT", "0"))
+    if action_value_weight < 0:
+        raise ValueError("DISTILL_ACTION_VALUE_WEIGHT must not be negative")
+    if action_value_weight:
+        print(f"action value weight {action_value_weight:g} on the search values of self-play moves", flush=True)
     use_amp = device == "cuda"
     # The whole training step - forward, loss, backward, AdamW - replays as
     # one CUDA graph. Profiled eagerly, a step was about 30 ms of GPU work
@@ -510,7 +542,8 @@ def main() -> None:
     torch.backends.cudnn.benchmark = True
     (planes, legal, policy, wdl, q, replay_idx, exact_idx), resident = stage_training_tensors(
         planes, legal, policy, wdl, q, replay_idx, exact_idx, device)
-    root = root.to(device) if resident else root
+    if resident:
+        root, action_value, visits = root.to(device), action_value.to(device), visits.to(device)
     sample_device = device if resident else "cpu"
     generator = torch.Generator(device=sample_device).manual_seed(seed)
     n_replay = int(round(batch * replay_fraction))
@@ -525,7 +558,9 @@ def main() -> None:
     static_wdl = torch.zeros((batch,), dtype=torch.int64, device=device)
     static_q = torch.full((batch, 13), 3, dtype=torch.int64, device=device)
     static_root = torch.full((batch,), 2.0, device=device)
-    totals = torch.zeros(6, device=device)          # summed losses (+ entropy, root) since the last report
+    static_action_value = torch.zeros((batch, 13), device=device)
+    static_visits = torch.zeros((batch, 13), device=device)
+    totals = torch.zeros(7, device=device)  # summed losses (+ entropy, root, action values) since the last report
 
     def losses():
         with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=use_amp,
@@ -558,38 +593,50 @@ def main() -> None:
         expected = probabilities[:, 2] - probabilities[:, 0]
         has_root = static_root.abs() <= 1.0
         root_loss = ((expected - static_root) ** 2 * has_root).sum() / has_root.sum().clamp(min=1)
+        # And the value it found for each move it tried, for the Q head: a
+        # mean over simulations, so a move's error counts by how often the
+        # search looked at it.
+        q_probabilities = torch.softmax(q_logits, dim=2)
+        q_expected = q_probabilities[:, :, 2] - q_probabilities[:, :, 0]
+        action_loss = (((q_expected - static_action_value) ** 2 * static_visits).sum()
+                       / static_visits.sum().clamp(min=1))
         total = policy_loss + value_loss + q_loss
         if root_value_weight:
             total = total + root_value_weight * root_loss
+        if action_value_weight:
+            total = total + action_value_weight * action_loss
         if entropy_bonus:
             total = total - entropy_bonus * entropy
-        return total, policy_loss, value_loss, q_loss, entropy, root_loss
+        return total, policy_loss, value_loss, q_loss, entropy, root_loss, action_loss
 
     def train_step():
-        loss, policy_loss, value_loss, q_loss, entropy, root_loss = losses()
-        loss.backward()
+        parts = losses()
+        parts[0].backward()
         optimizer.step()
-        totals.add_(torch.stack([loss.detach(), policy_loss.detach(), value_loss.detach(),
-                                 q_loss.detach(), entropy.detach(), root_loss.detach()]))
+        totals.add_(torch.stack([part.detach() for part in parts]))
 
     def load_batch(step):
         picks = draw_rows(generator, replay_idx, exact_idx, n_replay, n_exact, sample_device)
         b_planes, b_legal = planes[picks], legal[picks]
         b_policy, b_wdl, b_q = policy[picks], wdl[picks], q[picks]
-        b_root = root[picks]
+        b_root, b_action_value, b_visits = root[picks], action_value[picks], visits[picks]
         if not resident:
             b_planes, b_legal, b_policy = b_planes.to(device), b_legal.to(device), b_policy.to(device)
             b_wdl, b_q, b_root = b_wdl.to(device), b_q.to(device), b_root.to(device)
+            b_action_value, b_visits = b_action_value.to(device), b_visits.to(device)
         b_planes = b_planes.float().mul_(0.1)
         b_wdl, b_q = b_wdl.long(), b_q.long()
         if step % 2 == 0:
-            b_planes, b_legal, b_policy, b_q = mirror_batch(b_planes, b_legal, b_policy, b_q)
+            b_planes, b_legal, b_policy, b_q, b_action_value, b_visits = mirror_batch(
+                b_planes, b_legal, b_policy, b_q, b_action_value, b_visits)
         static_planes.copy_(b_planes)
         static_legal.copy_(b_legal)
         static_policy.copy_(b_policy)
         static_wdl.copy_(b_wdl)
         static_q.copy_(b_q)
         static_root.copy_(b_root)
+        static_action_value.copy_(b_action_value)
+        static_visits.copy_(b_visits)
 
     graph = None
     side = torch.cuda.Stream() if use_graph else None
@@ -643,7 +690,7 @@ def main() -> None:
             mean = (totals / window).tolist()
             totals.zero_()
             print(f"step {step}/{steps} loss={mean[0]:.4f} (policy {mean[1]:.4f}, value {mean[2]:.4f}, "
-                  f"q {mean[3]:.4f}, root {mean[5]:.4f}, H {mean[4]:.3f}) "
+                  f"q {mean[3]:.4f}, root {mean[5]:.4f}, actions {mean[6]:.4f}, H {mean[4]:.3f}) "
                   f"{(time.time() - started):.0f}s", flush=True)
 
     # Save before evaluating: the checkpoint must never depend on the

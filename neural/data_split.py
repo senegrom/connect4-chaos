@@ -1,7 +1,10 @@
 """Stable, position-disjoint validation, shared by exact data and replay.
 
 Reserve one tenth of canonical positions, independently of shard names, RNG
-seeds and append order. Horizontal reflections share a partition because
+seeds and append order. Self-play records the partition on every board; the
+learner leaves the reserved rows out on the boards that have an exact test set
+(distill.tested_boards), the only ones measured on them. Horizontal
+reflections share a partition because
 training uses that augmentation. Repetition variants are grouped together
 conservatively; rules and mover-relative colours are part of the identity.
 Rotations/flips are game moves (with gravity), not augmentation symmetries.
@@ -82,7 +85,7 @@ def validation_mask(planes):
     return result
 
 
-SAMPLE_FIELDS = ("planes", "legal", "policy", "wdl", "q", "validation", "root_value")
+SAMPLE_FIELDS = ("planes", "legal", "policy", "wdl", "q", "validation", "root_value", "action_value", "visits")
 
 
 def select_samples(shard, selection):
