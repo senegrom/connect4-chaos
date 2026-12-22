@@ -46,6 +46,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -360,115 +361,149 @@ void successors(const Geometry& geometry, const Board& board, EdgeList& edges) {
 // Rank/select bitset: canonical index -> compact ordinal
 // ---------------------------------------------------------------------------
 
+// The bitset is cut into pages, and a page takes memory only once it holds a
+// state. On a dense board that is nearly all of them; with connect 3, where
+// one index in 430 (4x7) or 1,400 (5x6) is reachable, it is what lets the
+// board fit.
 class ReachableIndex {
  public:
   explicit ReachableIndex(std::uint64_t universe)
-      : words_((universe + 63) / 64, 0) {}
+      : slots_((universe + PAGE_STATES - 1) / PAGE_STATES, NO_PAGE) {}
 
   bool test(std::uint64_t index) const {
-    return (words_[index >> 6] >> (index & 63)) & 1;
+    const std::uint32_t slot = slots_[index / PAGE_STATES];
+    return slot != NO_PAGE && ((page(slot).words[wordOf(index)] >> (index & 63)) & 1) != 0;
   }
 
   void set(std::uint64_t index) {
-    words_[index >> 6] |= std::uint64_t{1} << (index & 63);
+    pageAt(index / PAGE_STATES).words[wordOf(index)] |= std::uint64_t{1} << (index & 63);
   }
 
-  // Must be called once all bits are set. Builds the rank superblocks and a
-  // sampled select directory: one word position per 512 set bits. Cumulative
-  // counts are stored in 32 bits, which caps a solve at 2^32 - 1 reachable
-  // states; anything near that could not hold its value arrays in memory
-  // anyway, and overflow is refused rather than wrapped.
+  // Must be called once all bits are set: lists the used pages in index order
+  // and gives each, and each of its words, the number of states before it.
+  // Counts are 32-bit, which caps a solve at 2^32 - 1 reachable states;
+  // anything near that could not hold its value arrays in memory anyway, and
+  // overflow is refused rather than wrapped.
   void finalize() {
-    ranks_.assign(words_.size() + 1, 0);
-    selectSample_.clear();
-    std::uint64_t running = 0;
-    for (std::size_t word = 0; word < words_.size(); ++word) {
-      ranks_[word] = static_cast<std::uint32_t>(running);
-      const std::uint64_t next =
-          running + static_cast<std::uint64_t>(__builtin_popcountll(words_[word]));
-      while ((static_cast<std::uint64_t>(selectSample_.size()) << 9) < next) {
-        selectSample_.push_back(word);
+    used_.clear();
+    count_ = 0;
+    for (std::size_t number = 0; number < slots_.size(); ++number) {
+      if (slots_[number] == NO_PAGE) continue;
+      used_.push_back(static_cast<std::uint32_t>(number));
+      Page& page = pageAt(number);
+      page.before = static_cast<std::uint32_t>(count_);
+      std::uint16_t inPage = 0;
+      for (std::size_t word = 0; word < PAGE_WORDS; ++word) {
+        page.beforeWord[word] = inPage;
+        inPage = static_cast<std::uint16_t>(inPage + __builtin_popcountll(page.words[word]));
       }
-      running = next;
+      count_ += inPage;
+      if (count_ > 0xffffffffull) {
+        throw std::runtime_error("reachable states exceed the 32-bit rank directory");
+      }
     }
-    if (running > 0xffffffffull) {
-      throw std::runtime_error("reachable states exceed the 32-bit rank directory");
-    }
-    ranks_[words_.size()] = static_cast<std::uint32_t>(running);
-    count_ = running;
   }
 
-  // Ordinal of a set bit: number of set bits strictly before it.
-  std::uint64_t rank(std::uint64_t index) const {
-    const std::uint64_t word = index >> 6;
-    const std::uint64_t below = words_[word] & ((std::uint64_t{1} << (index & 63)) - 1);
-    return static_cast<std::uint64_t>(ranks_[word])
-        + static_cast<std::uint64_t>(__builtin_popcountll(below));
-  }
-
-  // Ordinal of a successor, which must be reachable. rank() of a missing index
-  // is silently the next state's ordinal, so a bitset that lost a state would
+  // Ordinal of a successor: the number of reachable states before it. The
+  // successor must be reachable itself: the count at a missing index is
+  // silently the next state's ordinal, so a bitset that lost a state would
   // read another state's value; refuse instead.
   std::uint64_t rankOfSet(std::uint64_t index) const {
     if (!test(index)) throw std::runtime_error("a successor is missing from the reachable set");
-    return rank(index);
+    const Page& found = page(slots_[index / PAGE_STATES]);
+    const std::size_t word = wordOf(index);
+    const std::uint64_t below = found.words[word] & ((std::uint64_t{1} << (index & 63)) - 1);
+    return std::uint64_t{found.before} + found.beforeWord[word]
+        + static_cast<std::uint64_t>(__builtin_popcountll(below));
   }
 
-  // Canonical index of the ordinal-th set bit; the inverse of rank().
+  // Canonical index of the ordinal-th state; the inverse of rankOfSet().
   std::uint64_t select(std::uint64_t ordinal) const {
-    std::uint64_t word = selectSample_[ordinal >> 9];
-    std::uint64_t before = ranks_[word];
-    for (;;) {
-      const std::uint64_t pop =
-          static_cast<std::uint64_t>(__builtin_popcountll(words_[word]));
-      if (ordinal < before + pop) break;
-      before += pop;
-      ++word;
-    }
-    std::uint64_t bits = words_[word];
-    for (std::uint64_t skip = ordinal - before; skip != 0; --skip) bits &= bits - 1;
-    return word * 64 + static_cast<std::uint64_t>(__builtin_ctzll(bits));
+    const std::size_t at = pageHolding(ordinal);
+    const Page& found = page(slots_[used_[at]]);
+    const std::uint64_t inPage = ordinal - found.before;
+    std::size_t word = PAGE_WORDS - 1;
+    while (found.beforeWord[word] > inPage) --word;
+    std::uint64_t bits = found.words[word];
+    for (std::uint64_t skip = inPage - found.beforeWord[word]; skip != 0; --skip) bits &= bits - 1;
+    return used_[at] * PAGE_STATES + word * 64 + static_cast<std::uint64_t>(__builtin_ctzll(bits));
   }
 
   std::uint64_t count() const { return count_; }
 
-  // Iterates the set bits of words [begin, end) in increasing index order.
+  // The used pages, in index order: a sweep deals out ranges of them.
+  std::size_t pageCount() const { return used_.size(); }
+
+  std::size_t pageHolding(std::uint64_t ordinal) const {
+    const auto after = std::upper_bound(used_.begin(), used_.end(), ordinal,
+        [this](std::uint64_t wanted, std::uint32_t number) {
+          return wanted < page(slots_[number]).before;
+        });
+    return static_cast<std::size_t>(after - used_.begin()) - 1;
+  }
+
+  std::uint64_t firstOrdinal(std::size_t at) const { return page(slots_[used_[at]]).before; }
+
+  // Visits the states of used pages [begin, end) in increasing index order.
   template <typename Visit>
-  void forEachInWordRange(std::uint64_t begin, std::uint64_t end, Visit&& visit) const {
-    for (std::uint64_t word = begin; word < end; ++word) {
-      std::uint64_t bits = words_[word];
-      while (bits != 0) {
-        const int bit = __builtin_ctzll(bits);
-        visit(word * 64 + static_cast<std::uint64_t>(bit));
-        bits &= bits - 1;
+  void forEachInPages(std::size_t begin, std::size_t end, Visit&& visit) const {
+    for (std::size_t at = begin; at < end; ++at) {
+      const Page& found = page(slots_[used_[at]]);
+      const std::uint64_t base = used_[at] * PAGE_STATES;
+      for (std::size_t word = 0; word < PAGE_WORDS; ++word) {
+        for (std::uint64_t bits = found.words[word]; bits != 0; bits &= bits - 1) {
+          visit(base + word * 64 + static_cast<std::uint64_t>(__builtin_ctzll(bits)));
+        }
       }
     }
   }
 
-  std::uint64_t wordCount() const { return words_.size(); }
-
-  // Word containing the ordinal-th set bit, from the sample directory: exact
-  // to within 512 ordinals, which is all a chunk boundary needs.
-  std::uint64_t sampleWordFor(std::uint64_t ordinal) const {
-    if (selectSample_.empty()) return 0;
-    const std::uint64_t slot = ordinal >> 9;
-    return selectSample_[slot < selectSample_.size() ? slot : selectSample_.size() - 1];
-  }
-
   std::size_t bytes() const {
-    return words_.size() * sizeof(std::uint64_t) + ranks_.size() * sizeof(std::uint32_t)
-        + selectSample_.size() * sizeof(std::uint64_t);
+    return (slots_.size() + used_.size()) * sizeof(std::uint32_t)
+        + chunks_.size() * CHUNK_PAGES * sizeof(Page);
   }
 
-  // Raw bitset words, for checkpointing only. A loader fills them and then
-  // calls finalize() as if discovery had just finished.
-  const std::vector<std::uint64_t>& words() const { return words_; }
-  std::vector<std::uint64_t>& mutableWords() { return words_; }
+  // The pages as stored in a checkpoint: number, then words. A loader adds
+  // them back and calls finalize() as if discovery had just finished.
+  static constexpr std::uint64_t PAGE_STATES = 4096;
+  static constexpr std::size_t PAGE_WORDS = PAGE_STATES / 64;
+  using Words = std::array<std::uint64_t, PAGE_WORDS>;
+
+  std::uint64_t pageNumber(std::size_t at) const { return used_[at]; }
+  const Words& pageWords(std::size_t at) const { return page(slots_[used_[at]]).words; }
+  std::uint64_t pageLimit() const { return slots_.size(); }
+  void addPage(std::uint64_t number, const Words& words) { pageAt(number).words = words; }
+  void clear() {
+    std::fill(slots_.begin(), slots_.end(), NO_PAGE);
+    chunks_.clear();
+    pages_ = 0;
+  }
 
  private:
-  std::vector<std::uint64_t> words_;
-  std::vector<std::uint32_t> ranks_;
-  std::vector<std::uint64_t> selectSample_;
+  struct Page {
+    Words words{};
+    std::array<std::uint16_t, PAGE_WORDS> beforeWord{};
+    std::uint32_t before = 0;
+  };
+  static constexpr std::uint32_t NO_PAGE = 0xffffffffu;
+  static constexpr std::size_t CHUNK_PAGES = 1024;
+
+  static std::size_t wordOf(std::uint64_t index) { return (index % PAGE_STATES) >> 6; }
+  Page& page(std::uint32_t slot) const { return chunks_[slot / CHUNK_PAGES][slot % CHUNK_PAGES]; }
+
+  Page& pageAt(std::uint64_t number) {
+    std::uint32_t& slot = slots_[number];
+    if (slot == NO_PAGE) {
+      if (pages_ % CHUNK_PAGES == 0) chunks_.push_back(std::make_unique<Page[]>(CHUNK_PAGES));
+      slot = pages_++;
+    }
+    return page(slot);
+  }
+
+  std::vector<std::uint32_t> slots_;                // page number -> its place in chunks_
+  std::vector<std::unique_ptr<Page[]>> chunks_;
+  std::uint32_t pages_ = 0;
+  std::vector<std::uint32_t> used_;                 // used page numbers, ascending
   std::uint64_t count_ = 0;
 };
 
@@ -497,9 +532,10 @@ struct Solution {
 // ---------------------------------------------------------------------------
 
 constexpr char CHECKPOINT_MAGIC[8] = {'C', '4', 'C', 'K', 'P', 'T', '2', '\0'};
-// Bump whenever a change can alter a stored bit, value, rank or action, so a
-// resumed solve never continues from checkpoints written before it.
-constexpr std::uint32_t CHECKPOINT_FORMAT_VERSION = 1;
+// Bump whenever a change can alter a stored bit, value, rank or action, or the
+// layout of the files, so a resumed solve never continues from checkpoints
+// written before it.
+constexpr std::uint32_t CHECKPOINT_FORMAT_VERSION = 2;
 
 struct CheckpointHeader {
   char magic[8];
@@ -533,48 +569,64 @@ bool headerMatches(const CheckpointHeader& seen, const CheckpointHeader& want) {
       && seen.version == want.version;
 }
 
-// The words are read straight into the solver's bitset, so a rejected file is
+// The pages are read straight into the solver's bitset, so a rejected file is
 // cleared again: discovery would otherwise skip every state it had left set.
 bool loadBitsetCheckpoint(const std::string& path, const CheckpointHeader& want,
-                          std::vector<std::uint64_t>& words) {
+                          ReachableIndex& reachable) {
   std::ifstream in(path + ".bitset", std::ios::binary);
   if (!in) return false;
-  const auto reject = [&words](const char* reason) {
+  const auto reject = [&reachable](const char* reason) {
     std::cerr << "[chaos] bitset checkpoint rejected: " << reason << std::endl;
-    std::fill(words.begin(), words.end(), 0);
+    reachable.clear();
     return false;
   };
   CheckpointHeader seen{};
-  std::uint64_t wordCount = 0;
+  std::uint64_t pages = 0;
   if (!readExact(in, &seen, sizeof(seen))) return reject("truncated header");
   if (!headerMatches(seen, want)) return reject("header mismatch");
-  if (!readExact(in, &wordCount, sizeof(wordCount))) return reject("truncated word count");
-  if (wordCount != words.size()) return reject("word count mismatch");
-  if (!readExact(in, words.data(), words.size() * sizeof(std::uint64_t))) {
-    return reject("short read of the bitset body");
-  }
+  if (!readExact(in, &pages, sizeof(pages))) return reject("truncated page count");
+  if (pages > reachable.pageLimit()) return reject("page count mismatch");
   connect4::Crc32 crc;
-  crc.update(&wordCount, sizeof(wordCount));
-  crc.update(words.data(), words.size() * sizeof(std::uint64_t));
+  crc.update(&pages, sizeof(pages));
+  std::uint64_t next = 0;
+  for (std::uint64_t page = 0; page < pages; ++page) {
+    std::uint64_t number = 0;
+    ReachableIndex::Words words;
+    if (!readExact(in, &number, sizeof(number)) || !readExact(in, words.data(), sizeof(words))) {
+      return reject("short read of the bitset body");
+    }
+    if (number < next || number >= reachable.pageLimit()) return reject("page number out of order");
+    next = number + 1;
+    crc.update(&number, sizeof(number));
+    crc.update(words.data(), sizeof(words));
+    reachable.addPage(number, words);
+  }
   if (crc.value() != seen.crc) return reject("checksum mismatch");
   std::cerr << "[chaos] bitset checkpoint loaded" << std::endl;
   return true;
 }
 
 void writeBitsetCheckpoint(const std::string& path, CheckpointHeader header,
-                           const std::vector<std::uint64_t>& words) {
+                           const ReachableIndex& reachable) {
   const std::string target = path + ".bitset";
   const std::string temporary = target + ".tmp";
   std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
   if (!out) throw std::runtime_error("could not write the bitset checkpoint");
-  const std::uint64_t wordCount = words.size();
+  const std::uint64_t pages = reachable.pageCount();
   connect4::Crc32 crc;
-  crc.update(&wordCount, sizeof(wordCount));
-  crc.update(words.data(), words.size() * sizeof(std::uint64_t));
+  crc.update(&pages, sizeof(pages));
+  bool written = writeAll(out, &header, sizeof(header)) && writeAll(out, &pages, sizeof(pages));
+  for (std::size_t at = 0; written && at < pages; ++at) {
+    const std::uint64_t number = reachable.pageNumber(at);
+    const ReachableIndex::Words& words = reachable.pageWords(at);
+    crc.update(&number, sizeof(number));
+    crc.update(words.data(), sizeof(words));
+    written = writeAll(out, &number, sizeof(number)) && writeAll(out, words.data(), sizeof(words));
+  }
+  // The checksum is known only now: rewrite the header in place.
   header.crc = crc.value();
-  if (!writeAll(out, &header, sizeof(header))
-      || !writeAll(out, &wordCount, sizeof(wordCount))
-      || !writeAll(out, words.data(), words.size() * sizeof(std::uint64_t))) {
+  out.seekp(0);
+  if (!written || !writeAll(out, &header, sizeof(header))) {
     throw std::runtime_error("could not write the bitset checkpoint");
   }
   connect4::publishDurably(out, temporary, target);
@@ -687,7 +739,7 @@ Solution solve(const Geometry& geometry, const Board& root, bool verbose,
   // Phase 1: discovery. Only the bitset is sized by the universe. A matching
   // bitset checkpoint replaces the whole phase.
   const bool discoveredFromCheckpoint = !checkpointPath.empty()
-      && loadBitsetCheckpoint(checkpointPath, header, solution.reachable.mutableWords());
+      && loadBitsetCheckpoint(checkpointPath, header, solution.reachable);
   if (discoveredFromCheckpoint) {
     solution.reachable.finalize();
     solution.states = solution.reachable.count();
@@ -737,7 +789,7 @@ Solution solve(const Geometry& geometry, const Board& root, bool verbose,
                 << " seconds=" << secondsSince(start) << std::endl;
     }
     if (!checkpointPath.empty()) {
-      writeBitsetCheckpoint(checkpointPath, header, solution.reachable.words());
+      writeBitsetCheckpoint(checkpointPath, header, solution.reachable);
     }
   }
 
@@ -762,37 +814,27 @@ Solution solve(const Geometry& geometry, const Board& root, bool verbose,
   // final (settled children never change), their drawing action is chosen
   // against settled values, and they never drive the round counter, so
   // win/loss ranks and the maximum rank are exactly the classical ones.
-  // Chunk the ordinal space for the sweep threads: word ranges holding
+  // Chunk the ordinal space for the sweep threads: page ranges holding
   // roughly equal numbers of states, dealt through an atomic cursor.
   const int threads = threadCount > 1 ? threadCount : 1;
-  std::vector<std::uint64_t> chunkWord;
-  {
-    const std::uint64_t chunkTarget = static_cast<std::uint64_t>(threads) * 16;
-    chunkWord.push_back(0);
-    for (std::uint64_t chunk = 1; chunk < chunkTarget; ++chunk) {
-      const std::uint64_t word =
-          solution.reachable.sampleWordFor(chunk * n / chunkTarget);
-      if (word > chunkWord.back()) chunkWord.push_back(word);
-    }
-    chunkWord.push_back(solution.reachable.wordCount());
+  std::vector<std::size_t> chunkPage{0};
+  const std::uint64_t chunkTarget = static_cast<std::uint64_t>(threads) * 16;
+  for (std::uint64_t chunk = 1; chunk < chunkTarget; ++chunk) {
+    const std::size_t page = solution.reachable.pageHolding(chunk * n / chunkTarget);
+    if (page > chunkPage.back()) chunkPage.push_back(page);
   }
-  std::vector<std::uint64_t> chunkBase(chunkWord.size() - 1);
-  for (std::size_t chunk = 0; chunk + 1 < chunkWord.size(); ++chunk) {
-    chunkBase[chunk] = chunkWord[chunk] < solution.reachable.wordCount()
-        ? solution.reachable.rank(chunkWord[chunk] * 64)
-        : n;
-  }
+  chunkPage.push_back(solution.reachable.pageCount());
   // Runs body(chunkIndex) across every chunk on the sweep threads and joins.
   const auto parallelChunks = [&](auto&& body) {
     if (threads == 1) {
-      for (std::size_t chunk = 0; chunk + 1 < chunkWord.size(); ++chunk) body(chunk);
+      for (std::size_t chunk = 0; chunk + 1 < chunkPage.size(); ++chunk) body(chunk);
       return;
     }
     std::atomic<std::uint64_t> cursor{0};
     connect4::runThreads(threads, [&](int, const std::atomic<bool>& failed) {
       while (!failed.load(std::memory_order_relaxed)) {
         const std::uint64_t chunk = cursor.fetch_add(1, std::memory_order_relaxed);
-        if (chunk + 1 >= chunkWord.size()) return;
+        if (chunk + 1 >= chunkPage.size()) return;
         body(static_cast<std::size_t>(chunk));
       }
     });
@@ -818,9 +860,9 @@ Solution solve(const Geometry& geometry, const Board& root, bool verbose,
         Board board;
         std::uint64_t localSettled = 0;
         std::uint64_t localDraws = 0;
-        std::uint64_t ordinal = chunkBase[chunk];
-        solution.reachable.forEachInWordRange(
-            chunkWord[chunk], chunkWord[chunk + 1], [&](std::uint64_t index) {
+        std::uint64_t ordinal = solution.reachable.firstOrdinal(chunkPage[chunk]);
+        solution.reachable.forEachInPages(
+            chunkPage[chunk], chunkPage[chunk + 1], [&](std::uint64_t index) {
           const std::uint64_t at = ordinal++;
           // Own slot: no thread but this one writes it, so a plain read is
           // race-free; other threads read it as a child through an acquire.
@@ -943,9 +985,9 @@ Solution solve(const Geometry& geometry, const Board& root, bool verbose,
       parallelChunks([&](std::size_t chunk) {
         EdgeList edges;
         Board board;
-        std::uint64_t ordinal = chunkBase[chunk];
-        solution.reachable.forEachInWordRange(
-            chunkWord[chunk], chunkWord[chunk + 1], [&](std::uint64_t index) {
+        std::uint64_t ordinal = solution.reachable.firstOrdinal(chunkPage[chunk]);
+        solution.reachable.forEachInPages(
+            chunkPage[chunk], chunkPage[chunk + 1], [&](std::uint64_t index) {
           const std::uint64_t at = ordinal++;
           if (solution.value[at] != packValue(DRAW) || solution.action[at] != NO_ACTION) {
             return;
