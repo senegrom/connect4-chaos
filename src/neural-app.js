@@ -101,8 +101,8 @@ export async function runNeuralRequest(request, {
     };
     network.onFallbackProgress = onFallback;
     // The outputs this network gave its last search, for the next one to
-    // start from (searchPosition's `memory`): two plies on, about a third of
-    // the positions it asks about are the same. They go with the network.
+    // start from (searchPosition's `memory`): after a reply the search
+    // expected, it asks about many of them again. They go with the network.
     network.memory ??= new Map();
     const started = performance.now();
     const evaluate = async (method, args) => {

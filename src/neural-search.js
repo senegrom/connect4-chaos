@@ -16,8 +16,8 @@
 // Before the network is asked about a position, the rules are: a player who
 // can win on the spot has won, and one whose every move lets the other side
 // win on the spot has lost. Such results are passed up the tree as far as
-// they decide anything (decide). With the memory between moves that takes more
-// than half of the network's work away over a whole game, and at the same
+// they decide anything (decide). With the memory between moves that spares the
+// network a third of its work against an ordinary opponent, and at the same
 // number of simulations it plays better in Chaos (docs/NEURAL_CHAOS.md).
 //
 // A value is a win/draw/loss split collapsed to win minus loss. The search
@@ -202,8 +202,8 @@ function decide(node, index, value, plies) {
  *
  * `options.memory` is a Map that carries the network's outputs from one search
  * to the next. They depend only on the position and how often it has been
- * seen, and a move later a third of them are asked for again. The search
- * leaves in it the outputs it used itself.
+ * seen, and where the opponent's reply was one the search expected, many are
+ * asked for again. The search leaves in it the outputs it used itself.
  *
  * Beside them come splits, each [win, draw, loss] for the root player:
  * `actionOutcomes` for each action - the per-action head's until a

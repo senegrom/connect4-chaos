@@ -41,11 +41,11 @@ solver tables.
   eight of its batches hold ("How well it plays" has the measurements).
   WebAssembly fits about four into 1.5 s on one thread and nine on four,
   so a phone takes longer over its move instead: at most about 7 s on one
-  thread and 3 s on four, and over a whole game 2 to 3 s and about 1 s on
-  average, since the search is spared more than half of its calls. A GPU
-  too slow for the budget takes longer as well: its minimum is up to nine
-  or ten network calls a move, where the 16 simulations it was held to
-  before took three or four. Neither a search
+  thread and 3 s on four, and over a game against the site's other levels
+  about 4.5 s and 2 s on average, since the search is spared a third of its
+  calls. A GPU too slow for the budget takes longer as well: its minimum is
+  up to nine or ten network calls a move, where the 16 simulations it was
+  held to before took three or four. Neither a search
   that overruns nor Move now stops one before its minimum: pressed sooner,
   Move now plays once the search has it, and its button says at once that
   the move is coming, as the page tells a screen reader. A GPU that fails
@@ -66,9 +66,9 @@ solver tables.
   certain win is played the quickest way, and a lost position is held as
   long as it can be. And no position is asked for twice: lines that meet in
   one share its output, and a move starts from the outputs the last search
-  used. Over whole games that takes more than half of the network's work
-  away ("How well it plays"). The training search in `neural/gpu_mcts.py`
-  does neither.
+  used. Against an ordinary opponent that takes a third of the network's
+  work away ("How well it plays"). The training search in
+  `neural/gpu_mcts.py` does neither.
   Beside each value it keeps the win/draw/loss split the value sums up, and the
   analysis panel shows that split as the network's estimate: the search's
   for the position while the network thinks, then the chosen move's for
@@ -486,6 +486,12 @@ result a move or two sooner is worth some 80 Elo at 16 simulations. In
 classic the two searches part, at 16 simulations, only once the result is
 settled. One leaf at a time each position is a network call; in eights a call
 holds up to eight.
+
+Those games overstate the calls a player's device is spared, because the
+last search foresaw the replies of an opponent that plays like it. Against
+Easy, Medium and Hard on 6×7, 16 simulations took 11.0 calls a move instead of
+15.9, 31% fewer (266 moves, measured 2026-12-22): from 20% against Easy in
+classic to 38% against Hard.
 
 Batching is a GPU win only: WebAssembly is already busy with one position,
 and a batch there merely makes a single call block that much longer. What
