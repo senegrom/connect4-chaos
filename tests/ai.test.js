@@ -671,51 +671,6 @@ test('a certified Chaos policy move bypasses bounded search without claiming a s
   assert.deepEqual(progress[0].action, result.action);
 });
 
-test('Chaos transposition caching preserves fixed-depth results and includes repetition history', () => {
-  const board = emptyBoard();
-  const searchPosition = position(board, {
-    currentPlayer: RED,
-    chaosMode: true,
-  });
-  searchPosition.repetitionCounts.push([
-    positionKey(emptyBoard(7, 6), YELLOW, 4, true),
-    2,
-  ]);
-  const common = {
-    difficulty: 'brutal',
-    aiPlayer: RED,
-    maximumDepth: 5,
-    quiescenceDepth: 2,
-    chaosExactEmptyThreshold: 0,
-  };
-
-  const cached = chooseMove(searchPosition, {
-    ...common,
-    useChaosTranspositionTable: true,
-  });
-  const uncached = chooseMove(searchPosition, {
-    ...common,
-    useChaosTranspositionTable: false,
-  });
-
-  assert.deepEqual(cached.action, uncached.action);
-  assert.equal(cached.score, uncached.score);
-  assert.equal(cached.depth, uncached.depth);
-  assert.ok(cached.tableHits > 0);
-  assert.equal(uncached.tableHits, 0);
-  // It saves nearly half of this search. Until December 2026 its keys held the
-  // whole line to a position, which no other line shares: it was looked up at
-  // every node, now and then hit, and saved nothing.
-  assert.ok(cached.nodes < 0.7 * uncached.nodes, `${cached.nodes} nodes with the table, ${uncached.nodes} without`);
-  assert.throws(
-    () => chooseMove(searchPosition, {
-      ...common,
-      useChaosTranspositionTable: 'yes',
-    }),
-    /must be a boolean/,
-  );
-});
-
 /** Rounds of Chaos on small boards, a few turns of the board after the last
  * drop. The last is a flip, which the next flip undoes, and two rounds in three
  * have been everywhere twice, so that it draws. */
@@ -839,7 +794,7 @@ function assertTableChangesNothing(start, options) {
   assert.equal(cached.depth, plain.depth, label);
   assert.ok(engine.sameAction(cached.action, plain.action) || (cached.action.type === ACTION_DROP
     && cached.action.column + plain.action.column === start.board[0].length - 1), label);
-  return { score: plain.score, saved: plain.nodes - cached.nodes };
+  return { score: plain.score, plain, cached };
 }
 
 // A table entry stands in for a search only where that search would find the
@@ -856,7 +811,8 @@ test('the Chaos table never changes a score or a move', () => {
     let saved = 0;
     for (let searched = 0; searched < count; searched += 1) {
       const { start, aiPlayer } = rounds.next().value;
-      saved += assertTableChangesNothing(start, { aiPlayer, maximumDepth, chaosTransformBudget }).saved;
+      const { plain, cached } = assertTableChangesNothing(start, { aiPlayer, maximumDepth, chaosTransformBudget });
+      saved += plain.nodes - cached.nodes;
     }
     assert.ok(saved > 0, `${saved} nodes saved`);
   }
@@ -868,6 +824,25 @@ test('the Chaos table never changes a score or a move', () => {
   assert.equal(counts.at(-1)[0], positionKey(board, YELLOW, 3, true));
   assertTableChangesNothing({ board, currentPlayer: YELLOW, connect: 3, chaosMode: true, repetitionCounts: counts },
     { aiPlayer: YELLOW, maximumDepth: 2, chaosTransformBudget: 4 });
+});
+
+// Until December 2026 the table's keys held the whole line to a position, which
+// no other line shares: it was asked at every node, and saved nothing.
+test('the Chaos table saves nearly half of a search', () => {
+  let board = emptyBoard();
+  let currentPlayer = RED;
+  for (const move of '332433r2140') {
+    board = applyAction(board, move === 'r' ? { type: ACTION_ROTATE_CW } : { type: ACTION_DROP, column: Number(move) },
+      currentPlayer).board;
+    currentPlayer = engine.otherPlayer(currentPlayer);
+  }
+  const start = position(board, { currentPlayer, chaosMode: true });
+  const { plain, cached } = assertTableChangesNothing(start, { aiPlayer: currentPlayer, maximumDepth: 5 });
+  assert.ok(cached.tableHits > 0);
+  assert.equal(plain.tableHits, 0);
+  // Without its best move tried first, a position met again saves a twentieth.
+  assert.ok(cached.nodes < 0.7 * plain.nodes, `${cached.nodes} nodes with the table, ${plain.nodes} without`);
+  assert.throws(() => chooseMove(start, { difficulty: 'hard', useChaosTranspositionTable: 'yes' }), /must be a boolean/);
 });
 
 // A repetition is worth it to the player who stands worse, so rounds like that
