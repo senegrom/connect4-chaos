@@ -166,6 +166,8 @@ jobs:
           node-version: 24
       - name: Prove every stored outcome of the Perfect strategy
         run: npm run strategy:prove
+      - name: Check the proof that the first player wins 5x7 Chaos
+        run: npm run chaos:win:verify
 
   # A local reusable workflow verifies this exact commit before publication.
   classic-policies:

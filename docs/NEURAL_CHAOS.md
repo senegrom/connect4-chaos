@@ -199,7 +199,11 @@ in eval mode to 1e-4 in logits. On a batch of 1,024 fresh positions, train
 mode moved the probabilities by 0.5%, 1.2% and 1.1% on average and changed
 the policy's top move on 2.3% of positions (0.7%, 1.6%, 1.8% and 4.7% on a
 batch of 256); without the calibration, on the same 256, those figures were
-18%, 44%, 33% and 77%.
+18%, 44%, 33% and 77%. Imported again on 2026-12-22 with the filters at
+their size in training, it matched onnxruntime to 2.7e-4, 1.9e-6 and
+8.9e-4, and train mode changed the policy's top move on 2.3% of 256
+positions. Twelve AdamW steps at 2e-4 then turned the tower's first
+convolutions by 0.45 degrees; without the change they turned by 5.0.
 
 The import carries no optimizer state, so the first generation starts AdamW
 from nothing; `neural/distill.py` then ramps the learning rate up over a

@@ -31,7 +31,7 @@ Small enough boards do not need a bounded prefix at all: the whole reachable gra
 | 5×6 / 6×5 ¶ | 5 | Draw ‡ | 26,560,696,869 | — |
 | 5×6 / 6×5 ¶ | 6 | Draw ‡ | 42,975,891,050 | — |
 | 6×6 | 4 | Draw § | 96,834,030,473 | — |
-| 5×7 / 7×5 | 4 | First-player win from 5×7 §, draw from 7×5 ¶ | 175,826,705,789 | — |
+| 5×7 / 7×5 | 4 | First-player win from 5×7 § (proved [below](#the-first-players-win-on-57)), draw from 7×5 ¶ | 175,826,705,789 | — |
 
 A value is for the player who starts a round on the first shape named. The
 two shapes of a row share one graph, because a rotation leads from either
@@ -87,9 +87,9 @@ wins. Draws are not a law of the family; wider boards can be decided.
 Both results were reproduced digit for digit by the same solver on a
 32-thread Modal container (6×6 in 71 minutes, 5×7 in 6.4 hours),
 independent of the desktop's checkpoints and reboot. That rules out a
-checkpoint or hardware fault, not a flaw in the solver: no certificate is
-emitted, nothing replays these values, and no second implementation has
-solved either board.
+checkpoint or hardware fault, not a flaw in the solver: no second
+implementation has solved either board. The 5×7 win no longer rests on it,
+since a strategy that forces it is checked below; the draw on 6×6 does.
 
 Each was produced by ranked retrograde analysis over the mover-relative, mirror-canonical quotient graph — the same model `src/chaos-solver.js` uses for endgames. On 4×4 the two implementations agree exactly on the reachable-state, win, draw and loss counts for both connect lengths, and `tests/perfect-chaos-second-solver.test.js` checks on every run that the second finds each value and move stored in the four 4×4 certificates right, also those that a replay cannot vouch for: the best move after an opponent's mistake. On 4×5 they agree on every sampled position, which is the only check that exercises the rotations that transpose the board.
 
@@ -182,6 +182,14 @@ Certified draws and wins stand whatever the history, because repetition only eve
 npm run chaos:complete:verify
 ```
 
+### The first player's win on 5×7
+
+A win can be shown without trusting any solver: one strategy that wins against everything the opponent can do is enough. `data/perfect-chaos-wins/5x7-c4.json` holds such a strategy for the first player on 5×7 at Connect 4. It is 901,642 digits, one for each position in which the first player has to choose: a column, a flip or a rotation. In the other 3,703,320 of the 4,604,962 positions it can be asked about, some move wins at once.
+
+`npm run chaos:win:verify` checks it in a minute or two. It walks every line in which the first player keeps to the strategy and the opponent does anything the rules allow - 6,045,870 replies - with the rules the game plays by, `applyAction` and `resolveActionOutcome` of `src/engine.js`. It requires that no reply wins or ends the round in a draw, and that no line can go on for ever. A drop adds a piece, so only flips and rotations could; where the strategy uses one, no sequence of replies may lead back to the same position. Every line therefore ends, and always in a win of the first player. CI checks it before every release.
+
+The strategy was read from the archived tables of the solve, taking among the winning moves one that leaves the opponent the fewest replies which still need an answer. Where it comes from does not matter to the check. It proves the value of the empty 5×7 board and nothing else: the draw from 7×5 and the other values in the table rest on what is said of them above, and Perfect is not offered on 5×7, where nothing covers a round the human starts.
+
 ### How the solver scales
 
 `native/perfect-chaos-complete.cpp` sizes its memory by the number of *reachable* states rather than by the index space. A dense mixed-radix index over every gravity-valid arrangement is used only as a key; a rank/select bitset with 32-bit rank entries maps it to a compact ordinal, and rank iteration regenerates successor lists on demand each round, so neither a forward-edge nor a reverse-edge list is ever materialised. Long solves checkpoint the discovery bitset and every finished round, and sweeps run on multiple threads.
@@ -241,7 +249,7 @@ npm run chaos:complete:generate -- --rows 4 --columns 5 --connect 4
 npm run chaos:complete:verify
 ```
 
-The `generate` command compiles the native solver, solves the board, emits both role certificates, replays each through `engine.js`, and writes a per-board manifest that carries the generator summary and the independent replay side by side; an entry is written only when the two agree. The solver's checkpoints stay beside the outputs until that manifest is written, so a run killed during the replay resumes from the finished solve. `merge-manifests` assembles per-board manifests into the runtime catalog and rejects duplicate identities. Every committed certificate was produced this way: those of the eleven boards with their longer side across, and the square ones, on 2026-08-18, those of the seven boards on their other side on 2026-12-22. The catalog records no generator source hash, and `native/perfect-chaos-complete.cpp` has changed since August - threading, bitboard line detection, checkpoint integrity, the paged index. On 2026-12-22 the source with the paged index gave all 22 August files again, byte for byte, on a GitHub runner with four threads, and the source before it the same files for 5×4 and for 6×4 connect 3. The ThreadSanitizer job (`scripts/test-native-concurrency.py`) regenerates the 4×4 connect-3 files on every run, on one thread and on four, and compares them with the catalog. Every certificate passes the replay.
+The `generate` command compiles the native solver, solves the board, emits both role certificates, replays each through `engine.js`, and writes a per-board manifest that carries the generator summary and the independent replay side by side; an entry is written only when the two agree. The solver's checkpoints stay beside the outputs until that manifest is written, so a run killed during the replay resumes from the finished solve. `merge-manifests` assembles per-board manifests into the runtime catalog and rejects duplicate identities. Every committed certificate was produced this way: those of the four square boards and of the seven others with their longer side across on 2026-08-18, those of the same seven on their other side on 2026-12-22. The catalog records no generator source hash, and `native/perfect-chaos-complete.cpp` has changed since August - threading, bitboard line detection, checkpoint integrity, the paged index. On 2026-12-22 the source with the paged index gave all 22 August files again, byte for byte, on a GitHub runner with four threads, and the source before it the same files for 5×4 and for 6×4 connect 3. The ThreadSanitizer job (`scripts/test-native-concurrency.py`) regenerates the 4×4 connect-3 files on every run, on one thread and on four, and compares them with the catalog. Every certificate passes the replay.
 
 ## Pair-scheduled solver
 

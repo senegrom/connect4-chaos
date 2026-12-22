@@ -24,6 +24,7 @@
     "chaos:prefix:verify-reference": "node scripts/perfect-chaos-prefix.mjs verify-reference",
     "chaos:prefix:generate": "node scripts/perfect-chaos-prefix.mjs generate --frontier-pieces 16 --seed-rejections data/perfect-chaos-prefix --shards 8 --shard-from-pieces 14 --output generated/perfect-chaos-prefix-16",
     "chaos:prefix:reproduce": "node scripts/perfect-chaos-prefix.mjs reproduce-reference",
+    "chaos:win:verify": "node scripts/perfect-chaos-win.mjs",
     "chaos:complete:verify": "node --max-old-space-size=8192 scripts/perfect-chaos-complete.mjs verify-reference",
     "chaos:complete:generate": "node --max-old-space-size=8192 scripts/perfect-chaos-complete.mjs generate"
   },
