@@ -295,13 +295,13 @@ export function createExactSolver(geometry, { maximumNodes = Infinity, tableBits
     if ((lowMoves | highMoves) === 0) return DRAW;
     if (winningColumns(lowMask, highMask, lowStones, highStones) !== 0) return WIN;
 
-    // A move is safe if the opponent cannot win after it. It has to take the one
-    // cell they threaten now, if there is one, and as it leaves their stones
-    // alone, the only cell it can add to that is the one on top of its own.
+    // A move is safe if the opponent cannot win after it. It has to take the
+    // cell they threaten now, if there is one - no move takes two - and as it
+    // leaves their stones alone, the only cell it can add to that is the one
+    // on top of its own.
     const lowOther = lowStones ^ lowMask;
     const highOther = highStones ^ highMask;
     const threats = winningColumns(lowMask, highMask, lowOther, highOther);
-    if ((threats & (threats - 1)) !== 0) return LOSS;
     let safe = 0;
     for (let column = 0; column < columns; column += 1) {
       if (threats !== 0 && threats !== (1 << column)) continue;

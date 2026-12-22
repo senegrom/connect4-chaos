@@ -25,12 +25,13 @@ test('the replay\'s exact solver agrees with the page\'s', () => {
     for (let rows = 1; rows <= 7; rows += 1) {
       for (const connect of [2, 3, 4, 5].filter((length) => length <= Math.max(rows, columns))) {
         const geometry = createGeometry(rows, columns, connect);
-        const solver = createExactSolver(geometry, { tableBits: 10 });
+        // The smallest table, where positions meet each other's entries most.
+        const solver = createExactSolver(geometry, { tableBits: 8 });
         for (let attempt = 0, solved = 0; attempt < 60 && solved < 10; attempt += 1) {
           let board = createBoard(rows, columns);
           let mover = RED;
           let live = true;
-          for (let left = rows * columns - 1 - random(9); left > 0 && live; left -= 1) {
+          for (let left = rows * columns - 1 - random(14); left > 0 && live; left -= 1) {
             const actions = legalActions(board);
             const action = actions[random(actions.length)];
             const applied = applyAction(board, action, mover);

@@ -216,6 +216,9 @@ test('verify-reference holds each certificate to its manifest entry', async (con
     // Bytes that are not the ones the entry names, whatever they would replay to.
     [first(({ sha256 }) => ({ sha256: sha256.replace(/^./, (digit) => (digit === '0' ? '1' : '0')) })), /hash mismatch for \.\/4x4-c3-role1\.bin/],
     [first(({ bytes }) => ({ bytes: bytes + 24 })), /byte length mismatch for/],
+    [first(() => ({ rows: 5 })), /metadata mismatch for/],
+    [first(() => ({ columns: 5 })), /metadata mismatch for/],
+    [first(() => ({ connect: 4 })), /metadata mismatch for/],
     [first(() => ({ rootValue: 0 })), /metadata mismatch for/],
     [first(({ entryCount }) => ({ entryCount: entryCount + 1 })), /metadata mismatch for/],
     [first(({ closureStates }) => ({ closureStates: closureStates + 1 })), /metadata mismatch for/],
