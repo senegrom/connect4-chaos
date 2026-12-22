@@ -268,7 +268,8 @@ test('Pages requires a full replay of the classic catalog on the same commit, ev
   assert.equal(triggers.trim(), 'on:\n  workflow_call:\n  workflow_dispatch:');
   const verify = job(classic, 'verify');
   assert.match(verify, /ref: \$\{\{ github\.sha \}\}/);
-  assert.doesNotMatch(verify, /^[ -]*(if|continue-on-error):|actions\/cache/m);
+  assert.doesNotMatch(verify, /^[ -]*(if|continue-on-error):/m);
+  assert.doesNotMatch(verify, /actions\/cache/);
   // The runner replays the whole catalog against the published root values. An
   // option more could cap its nodes, which makes a sample of the proof, or
   // name other root values, and a line before it could end the script.
