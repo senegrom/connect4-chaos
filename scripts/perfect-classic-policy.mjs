@@ -40,7 +40,7 @@ export function parseArguments(argv) {
   });
 }
 
-function createGeometry(rows, columns, connect) {
+export function createGeometry(rows, columns, connect) {
   const stride = rows + 1;
   const columnBits = (1n << BigInt(rows)) - 1n;
   const columnWithSentinel = (1n << BigInt(stride)) - 1n;
@@ -168,7 +168,7 @@ function nonLosingMoves(geometry, position) {
  * the time goes, that took 25 times as long, three hours for the largest
  * policy. The functions close over plain constants for the same reason.
  */
-function createExactSolver(geometry, { maximumNodes = Infinity, tableBits = 22 } = {}) {
+export function createExactSolver(geometry, { maximumNodes = Infinity, tableBits = 22 } = {}) {
   const { rows, columns, connect, cellCount } = geometry;
   if (rows > 7 || columns > 8 || connect < 2) {
     throw new RangeError('Independent verification takes boards of up to seven rows and eight columns.');

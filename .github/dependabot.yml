@@ -8,8 +8,8 @@ updates:
     schedule:
       interval: weekly
   # Every action bump rewrites the fingerprinted release-gate workflow, which
-  # costs a full proof replay (about three hours) on the PR and again on main
-  # before Pages moves. One grouped PR a month pays that once.
+  # costs a full proof replay on the PR and again on main. One grouped PR a
+  # month pays that once.
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

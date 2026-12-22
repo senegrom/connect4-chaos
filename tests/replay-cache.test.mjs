@@ -74,8 +74,8 @@ function assertReplayGate(source) {
   assert.match(shell(all.get(FINGERPRINT)), /git ls-tree -r HEAD --/);
   assert.match(shell(all.get(FINGERPRINT)), /sha256sum/);
   assert.match(shell(all.get(REPLAY)), /set -euo pipefail/);
-  // One verify-reference process per policy: the sequential form outgrew the
-  // job's 360-minute ceiling because 7x6 role 2 alone is 70% of the work.
+  // One verify-reference process per policy, as 7x6 role 2 alone is nearly
+  // half of the work.
   assert.match(shell(all.get(REPLAY)), /node scripts\/verify-perfect-classic-parallel\.mjs\s*\\\s*--reference data\/perfect-classic\/manifest\.json/);
   // A node cap would turn the proof into a sample, and another root-values
   // file would let the gate check the pinned values against anything at all.
@@ -152,7 +152,7 @@ test('replay fingerprint tracks every proof input, additions, deletions and cont
   const git = (...args) => succeeded(execute('git', ['-c', 'user.name=Gate test',
     '-c', 'user.email=gate@example.invalid', '-c', 'commit.gpgsign=false', ...args], root));
   // Narrow this and a change to the checker would inherit an older run's
-  // receipt; widen it and every unrelated edit costs a three-hour replay.
+  // receipt; widen it and every unrelated edit costs a replay.
   const inputs = ['data/perfect-classic/manifest.json', 'data/perfect-classic/role1.bin',
     'data/perfect-classic-root-values.json', 'scripts/perfect-classic-policy.mjs',
     'scripts/verify-perfect-classic-parallel.mjs', 'scripts/cli-options.mjs', 'scripts/entry-point.mjs',

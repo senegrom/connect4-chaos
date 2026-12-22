@@ -1,11 +1,10 @@
 name: Keep the replay receipt warm
 
-# The release gate skips its three-hour replay when the content-keyed receipt
-# for these exact bytes is in the Actions cache, but GitHub evicts any entry
-# nobody has read for seven days. After a quiet week the next push would sit
-# behind a full replay before Pages moved. Running the gate reads the
-# receipt, which keeps it; if it has already gone, this run replays and saves
-# a fresh one, so the wait falls here rather than on a deploy. It runs twice
+# The release gate skips its replay when the content-keyed receipt for these
+# exact bytes is in the Actions cache, but GitHub evicts any entry nobody has
+# read for seven days, and the first push after a quiet week would replay the
+# catalog again. Running the gate reads the receipt, which keeps it; if it
+# has already gone, this run replays and saves a fresh one. It runs twice
 # a week: weekly sat right at the seven days, where one late scheduled run
 # lets the entry go.
 #

@@ -91,11 +91,11 @@ Each fixed-size record contains a horizontally canonical mover-relative position
 - the recomputed empty-board value and closure-state count must match the binary header;
 - the policy file hash must match its manifest entry, and the file must sit beside the manifest.
 
-A replay on its own proves a lower bound: the policy forces at least its stored root value against every opponent. The release gate, `scripts/verify-perfect-classic-parallel.mjs`, therefore also requires both starting roles of every board, requires role 1's proved value to equal minus role 2's, and requires that value to equal `data/perfect-classic-root-values.json`. For a game value `v`, role 1 proves `v1 ≤ v` and role 2 proves `v2 ≤ -v`, so `v1 = -v2` pins both to the exact value; the published table then checks it against an outside solution. What needs no replay it checks before starting any, so a malformed catalog fails in seconds rather than hours: both starting roles of every board, a published value for each board, no standard 6×7 policy (that board is played from its own strategy), and declared root values that pair and match the published one. A replay must prove exactly the value its manifest entry declares, so those values decide the pair check before the replays confirm it.
+A replay on its own proves a lower bound: the policy forces at least its stored root value against every opponent. The release gate, `scripts/verify-perfect-classic-parallel.mjs`, therefore also requires both starting roles of every board, requires role 1's proved value to equal minus role 2's, and requires that value to equal `data/perfect-classic-root-values.json`. For a game value `v`, role 1 proves `v1 ≤ v` and role 2 proves `v2 ≤ -v`, so `v1 = -v2` pins both to the exact value; the published table then checks it against an outside solution. What needs no replay it checks before starting any, so a malformed catalog fails in seconds: both starting roles of every board, a published value for each board, no standard 6×7 policy (that board is played from its own strategy), declared root values that pair and match the published one, and the length and SHA-256 of every policy file. A replay must prove exactly the value its manifest entry declares, so those values decide the pair check before the replays confirm it.
 
 What the replay does not re-establish is that each stored move is the best available after an opponent's mistake. A stored outcome must equal what the policy forces from that position, but a lower outcome paired with a weaker move would pass too; that every stored move is optimal rests on the native generator's exact search.
 
-The replay exact solver uses a fixed-size direct-mapped transposition table. Replacement collisions can increase work but cannot create false hits. Memory is deterministic, and a configured node limit fails the proof rather than weakening it.
+The replay exact solver uses a fixed-size direct-mapped transposition table. Replacement collisions can increase work but cannot create false hits. Memory is deterministic, and a configured node limit fails the proof rather than weakening it. It keeps the board in two 32-bit numbers: with BigInt the same search took three hours for the largest policy, and the gate now replays all 28 in about MINUTES minutes on four workers. `tests/perfect-classic-replay-solver.test.js` holds it to the page's own classic solver on every board size and connect length.
 
 Useful commands:
 
@@ -114,10 +114,8 @@ node scripts/perfect-classic-policy.mjs verify-reference \
 # The same replay, one process per policy, followed by the role-pair and
 # published-value checks. The release gate and `npm run
 # classic:policy:verify-reference` run this form: the sequential replay above
-# checks neither, so a catalog it passes can still fail the gate, and 7x6
-# role 2 alone is 70% of the catalog's closure states, which outgrew the six
-# hours a CI job is allowed. The sequential form remains for a board the
-# published table does not cover.
+# checks neither, so a catalog it passes can still fail the gate. The
+# sequential form remains for a board the published table does not cover.
 node scripts/verify-perfect-classic-parallel.mjs \
   --reference data/perfect-classic/manifest.json \
   --workers 4

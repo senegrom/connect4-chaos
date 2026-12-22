@@ -73,8 +73,8 @@ function run(command, args, running) {
 }
 
 // On Linux and macOS a child outlives its parent, so a replay still running
-// when another fails would go on for hours after the runner has exited, on a
-// catalog that has already failed. Kill each one (SIGTERM, which Windows
+// when another fails would go on after the runner has exited, on a catalog
+// that has already failed. Kill each one (SIGTERM, which Windows
 // carries out as TerminateProcess) and wait until it has closed.
 function stopReplays(running) {
   return Promise.all([...running].map((child) => new Promise((closed) => {
@@ -160,7 +160,7 @@ function valuesByBoard(records) {
 }
 
 // What can be checked without a replay is checked before any, so a broken
-// catalog fails in seconds rather than hours: no policy twice, both starting
+// catalog fails in seconds: no policy twice, both starting
 // roles of every board, a published value for every board, values that pair
 // and match it, and no standard 6x7 policy - the browser plays 6x7 from its
 // own strategy (src/perfect-classic-runtime.js), so one would never load. A
@@ -303,7 +303,7 @@ export async function verifyPerfectClassicCatalogParallel(rawOptions = {}) {
       1,
       Number.MAX_SAFE_INTEGER,
     );
-  // Read before the replays, so an unreadable file fails in seconds, not hours.
+  // Read before the replays, so an unreadable file fails in seconds.
   // Only fixtures pass --root-values; the release gate uses the committed file,
   // which only an absent option selects. The summary names the file read.
   const rootValues = rawOptions.root_values === undefined

@@ -39,7 +39,9 @@ The resulting closure proof is:
 
 The verifier starts from the empty board for the first-player role and from every legal human opening for the second-player role. At each covered AI position it requires an entry, maps mirrored moves back to the actual board, rejects illegal moves, follows every opponent continuation, and stops only at a terminal state or the exact-solver handoff. It also rejects unreachable surplus entries.
 
-Stored outcomes are checked only where the closure decides them without search: a move that ends the game must store that result, and a move after which the opponent can win at once must store a loss. The committed strategy has no such opponent win before the handoff in either role. The verifier does not re-solve the 735,675 handoff positions: timing the repository's JavaScript exact solver on a sample of them puts that at about nine hours on one core (measured 2026-09-23), so it is not part of CI.
+That verifier (`npm run strategy:verify`) checks stored outcomes only where the closure decides them without search: a move that ends the game must store that result, and a move after which the opponent can win at once must store a loss. The committed strategy has no such opponent win before the handoff in either role.
+
+The proof (`npm run strategy:prove`) checks all of them. It replays each role as the release gate replays the other classic boards ([PERFECT_CLASSIC_VARIANTS](PERFECT_CLASSIC_VARIANTS.md)): it solves every one of the 735,675 handoff positions with the replay's own exact solver, works the values back through the closure, and requires each stored outcome to be exactly what the strategy forces. From the empty board the first role forces a win and the second holds the loss it starts from, so the first player wins standard Connect Four, shown without the oracle the strategy was generated with. CI proves it on every run, in about PROOF minutes. What it does not show is that each stored move is the best one after an opponent's mistake: a lower outcome stored with a weaker move would pass.
 
 ## Strategy format
 
@@ -95,15 +97,16 @@ The committed-artifact test performs all of the following on every push:
 4. traverses the complete first- and second-player adversarial closure;
 5. compares the observed closure counts with the committed manifest;
 6. runs the exact endgame cross-checks and all classic, custom-board, and Chaos tests;
-7. launches real Chrome or Chromium at a 390×844 viewport, confirms Easy fetches no exact-data asset, exercises two Perfect moves from each starting role, confirms the strategy is fetched once per Perfect round and the lower-level book is not fetched, rejects browser console and runtime errors, verifies exact-result presentation, a single board focus path, zero board-position movement within each turn, and the 320/420 ms flip and 280/360 ms rotate phases.
+7. proves every stored outcome by exact search, in a job of its own;
+8. launches real Chrome or Chromium at a 390×844 viewport, confirms Easy fetches no exact-data asset, exercises two Perfect moves from each starting role, confirms the strategy is fetched once per Perfect round and the lower-level book is not fetched, rejects browser console and runtime errors, verifies exact-result presentation, a single board focus path, zero board-position movement within each turn, and the 320/420 ms flip and 280/360 ms rotate phases.
 
-This proves that the committed policy is structurally closed, that no stored outcome is contradicted by an immediate result, and that the runtime consumes the same verified artifact. It does not re-establish the stored values or the optimality of the stored moves. The zero-dependency browser smoke talks directly to the Chrome DevTools Protocol, so the deployed interface, Web Worker, lazy strategy fetch, CSS layout, and animation timing are checked together. Exactness of the generated policy values is rooted in the pinned oracle used during generation.
+This proves that the committed policy is closed, that it forces the value of the game in both roles, and that the runtime consumes the same verified artifact. It does not re-establish that each stored move is the best one after an opponent's mistake, which rests on the pinned oracle used during generation. The zero-dependency browser smoke talks directly to the Chrome DevTools Protocol, so the deployed interface, Web Worker, lazy strategy fetch, CSS layout, and animation timing are checked together.
 
 ## Further assurance work
 
 The coverage gap is closed. Remaining work would strengthen independent assurance or improve performance rather than change the game-theoretic policy:
 
-1. implement a second independent native solver and require agreement during regeneration;
+1. show for each stored move that it is the best one after an opponent's mistake too, by solving every reply it passes over;
 2. produce a signed release attestation for the binary strategy and manifests;
 3. move the terminal solver to WebAssembly or a more compact table if worst-case browser solve times need reducing;
 4. extend the current four-move browser smoke into full-game trajectories (the Playwright suites already run the page in WebKit as well as Chromium).
