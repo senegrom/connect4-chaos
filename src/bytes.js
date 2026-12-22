@@ -1,7 +1,4 @@
-// Byte helpers for the binary tables and policies. They live apart from
-// exact-table.js because the classic policy decoder uses them, and the
-// release gate replays the classic catalog through that decoder: an edit
-// here costs a replay, an edit to exact-table.js does not.
+// Byte helpers for the binary tables and policies.
 
 /** A Uint8Array over `input`, an ArrayBuffer or any typed array. */
 export function bytesFrom(input, label) {

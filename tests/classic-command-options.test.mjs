@@ -18,7 +18,7 @@ test('the release verifier has verify-reference alone, and refuses options it do
   // A misspelling used to verify the --reference the npm script had supplied.
   assert.throws(() => parseVerifier(['verify-reference', '--refrence', 'b.json']),
     /verify-reference has no option --refrence\./);
-  // Generation moved out of the fingerprinted file; the refusal says where.
+  // Generation has a script of its own; the refusal says which.
   for (const argv of [[], ['verify'], ['generate', '--rows', '4'], ['merge-manifests']]) {
     assert.throws(() => parseVerifier(argv), /perfect-classic-policy-generator\.mjs/, argv.join(' '));
   }

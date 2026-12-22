@@ -2,8 +2,7 @@
 // Generates classic policy catalogs: the native generator writes each
 // starting role's policy, the release gate's own replay checks it before it
 // enters a manifest, and merge-manifests combines boards into one catalog.
-// `verify` generates and replays complete small references. Kept apart from
-// scripts/perfect-classic-policy.mjs, which the release gate fingerprints.
+// `verify` generates and replays complete small references.
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

@@ -96,7 +96,6 @@ The required `native-portability` CI gate compiles and exercises the native
 fixtures on macOS, including a real iostream file-writing test. The existing
 Linux sanitizer jobs are unchanged. Windows flag selection has unit coverage;
 the new Darwin gate is not a substitute for a Windows-host execution test.
-The classic-policy replay fingerprint includes the shared linker helper.
 
 ### Evaluation budgets
 
@@ -664,12 +663,6 @@ It also fails when the corpus lacks a board's `-0000` shard: it used to print
   that submits work after a stop or polls with a blocking timeout, even where
   the driver catches the error. The shutdown tests used to extract `main` and
   list every global it reads.
-- **The classic replay's fingerprint** no longer includes the linker
-  helper, then `scripts/native-toolchain.mjs` (since folded into
-  `scripts/native-build.mjs`), which the note under "Native linking" says
-  it does: the policy generator, the only builder in the fingerprinted
-  script, moved to `scripts/perfect-classic-policy-generator.mjs`
-  (docs/PERFECT_CLASSIC_VARIANTS.md).
 
 ## After the 2026-10-04 review
 

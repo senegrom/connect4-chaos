@@ -5,9 +5,6 @@
  * rather than ignored: a misspelt option used to leave its default in force
  * and exit 0 - `solve --colums 5` solved seven columns, and `pack --ouput
  * new.bin` would have overwritten the committed book.
- *
- * The release gate's replay loads this module, so it is in that gate's
- * fingerprint: an edit here costs one replay.
  */
 
 /** The `--name [value]` options in `argv`, refusing any not in `known`;

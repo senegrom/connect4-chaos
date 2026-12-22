@@ -7,10 +7,6 @@
  * a file named true, a book pack wrote the book over the committed one before
  * failing on a bare --manifest, and the prefix generator resolved '' to the
  * working directory and set about deleting it.
- *
- * It belongs in parseOptions, but the release gate's replay loads
- * cli-options.mjs and an edit there costs a replay: move it there with the
- * next change to that file.
  */
 
 /** Returns `options` once every option in it but the named `flags` has a

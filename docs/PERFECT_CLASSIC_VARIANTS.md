@@ -67,7 +67,7 @@ This is not an opening book containing only likely play. It is a strategy closur
 
 ## Binary policy format
 
-`src/perfect-classic-format.js` decodes the fail-closed `C4VPOL1` format, and `src/perfect-classic-policy.js` adds the board lookup and the catalog loader the page uses. The release gate replays the catalog through the format module alone, so an edit to the lookup, the loader or the game rules costs no replay. The header records:
+`src/perfect-classic-format.js` decodes the fail-closed `C4VPOL1` format, and `src/perfect-classic-policy.js` adds the board lookup and the catalog loader the page uses. The release gate replays the catalog through the format module alone. The header records:
 
 - rows, columns and connect length;
 - first-player or second-player AI role;
@@ -95,14 +95,13 @@ A replay on its own proves a lower bound: the policy forces at least its stored 
 
 What the replay does not re-establish is that each stored move is the best available after an opponent's mistake. A stored outcome must equal what the policy forces from that position, but a lower outcome paired with a weaker move would pass too; that every stored move is optimal rests on the native generator's exact search.
 
-The replay exact solver uses a fixed-size direct-mapped transposition table. Replacement collisions can increase work but cannot create false hits. Memory is deterministic, and a configured node limit fails the proof rather than weakening it. It keeps the board in two 32-bit numbers: with BigInt the same search took three hours for the largest policy, and the gate now replays all 28 in about four minutes on four workers. `tests/perfect-classic-replay-solver.test.js` holds it to the page's own classic solver on every board size and connect length.
+The replay exact solver uses a fixed-size direct-mapped transposition table. Replacement collisions can increase work but cannot create false hits. Memory is deterministic, and a configured node limit fails the proof rather than weakening it. It keeps the board in two 32-bit numbers: with BigInt the same search took three hours for the largest policy. CI replays all 28 on every push to main and every pull request, in four to six minutes on four workers, and Pages waits for it. `tests/perfect-classic-replay-solver.test.js` holds it to the page's own classic solver on every board size and connect length.
 
 Useful commands:
 
 ```bash
 # Generation, the small native references and merge-manifests live in their
-# own script: the release gate fingerprints perfect-classic-policy.mjs, so an
-# edit there costs a full replay.
+# own script.
 node scripts/perfect-classic-policy-generator.mjs generate \
   --rows 7 --columns 7 --connect 4 \
   --role both --handoff-remaining 24 \

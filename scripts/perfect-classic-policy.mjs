@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 // The release gate's independent replay of classic policies, and its
-// verify-reference command. The gate fingerprints this file and everything it
-// imports, so generation, the small native references and merge-manifests
-// live in scripts/perfect-classic-policy-generator.mjs, where an edit costs
-// no replay, and policies are decoded by src/perfect-classic-format.js
-// rather than the page's src/perfect-classic-policy.js.
+// verify-reference command. Policies are decoded by the page's own
+// src/perfect-classic-format.js. Generation, the small native references and
+// merge-manifests are in scripts/perfect-classic-policy-generator.mjs.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -18,7 +16,7 @@ import {
 } from '../src/perfect-classic-format.js';
 
 // A catalog names its policies as plain files beside the manifest; anything
-// else could make the replay read bytes from outside the hashed catalog.
+// else could make the replay read bytes from outside the catalog.
 const POLICY_FILE = /^\.\/[A-Za-z0-9][A-Za-z0-9._-]*\.bin$/;
 const AI_TURN_BIT = 1n << 63n;
 const WIN = 1;

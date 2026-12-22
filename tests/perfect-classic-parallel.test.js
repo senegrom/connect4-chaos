@@ -205,9 +205,9 @@ test('catalog checks that need no replay fail before any policy is read', async 
   }
 });
 
-// The gate writes its receipt only after this command exits 0, and nothing
-// else now stands between a refused catalog and a receipt: run the command
-// itself, not just the function behind it.
+// The gate runs this command, and nothing but its exit status stands between a
+// refused catalog and the site: run the command itself, not just the function
+// behind it.
 test('the runner the release gate invokes exits non-zero on a refusal and zero on a pass', async (context) => {
   const directory = await temporary(context, 'perfect-classic-parallel-cli-');
   const run = async (name, policies) => {
@@ -239,12 +239,13 @@ test('the runner the release gate invokes exits non-zero on a refusal and zero o
 });
 
 // The runner spawns whichever perfect-classic-policy.mjs sits beside it, so a
-// copy of it, with the two helpers it imports, spawns a stand-in written into
+// copy of it, with the three helpers it imports, spawns a stand-in written into
 // the scripts directory this returns.
 async function copyRunner(root) {
   const scripts = join(root, 'scripts');
   await mkdir(scripts);
-  for (const name of ['verify-perfect-classic-parallel.mjs', 'cli-options.mjs', 'entry-point.mjs']) {
+  for (const name of ['verify-perfect-classic-parallel.mjs', 'cli-options.mjs', 'entry-point.mjs',
+    'option-values.mjs']) {
     await copyFile(join(dirname(RUNNER), name), join(scripts, name));
   }
   return scripts;
