@@ -203,8 +203,16 @@ arena:
   scored 49.5%, and 49.8% at 128 simulations.
 - The held-out blunder rates fell by about half over the run.
 
-So 504 stays shipped. The run's likely handicaps were the import's
-optimizer reset and the missing Chaos 6×6 and 5×7 samples (next section).
+So 504 stays shipped. The run had handicaps that may explain this; none has
+been tested:
+- the import's optimizer reset;
+- the missing Chaos 6×6 and 5×7 samples (next section);
+- the size of the imported filters, found on 2026-12-22. Folding leaves the
+  tower's first convolutions at an RMS of 0.012, its second ones at 0.057,
+  and the import keeps them there. BatchNorm hides that from the output, but
+  an Adam step has a fixed size: at the run's 2e-4 each one moves the first
+  convolutions' weights by 1.6% of their size. Before resuming, the import
+  should rescale every filter and the normalisation after it to match.
 
 On 2026-09-25 everything from that run was deleted, on Modal and off it:
 its checkpoints (555 included), the exact corpus (`datasets-v3/`) and its
@@ -322,8 +330,13 @@ neural/modal_app.py` from the Modal environment, and `M` is `chaos` or
 
 1. Solve: `--task solve --rows R --columns C --connect K --mode M`, with
    `--threads 32` for the large boards. The pair tables land in
-   `M-RxC-cK`. Chaos 5×6 took 13 minutes on 32 threads, chaos 6×6 71
-   minutes and chaos 5×7 6.4 hours; the boards up to 5×5 take minutes.
+   `M-RxC-cK`. The September rebuild took 12 minutes on 32 threads for
+   chaos 5×6, 4.1 hours for chaos 6×6 (71 minutes in an earlier run) and
+   7.0 hours for chaos 5×7; on 8 threads 3 minutes for classic 5×6, 1.5
+   hours for classic 6×6 and 3.2 hours for classic 5×7. The boards up to
+   5×5 take a minute at most. For the hours-long ones use `modal run
+   --detach neural/modal_app.py`: without `--detach` the app, and the solve
+   with it, ends when the terminal that started it does.
 2. Rank sidecars and the first 150,000 samples: `--task prepare --subdir
    M-RxC-cK --rows R --columns C --connect K --mode M --samples 150000
    --out-subdir datasets-v3` (shards `-0000` to `-0005`).
@@ -341,13 +354,13 @@ learner does not read unless pointed at it.
 ## How well it plays
 
 Blunder rate is the share of positions where the move chosen is not exactly
-optimal, measured against the solved tables on held-out positions the
-network never trained on. The distinction that matters is *what chooses the
+optimal, measured against the solved tables on positions held out of
+training since 2026-09-06. The distinction that matters is *what chooses the
 move*: the policy head answers instantly from the current position, while
 the search looks ahead, and only the search is what plays. On the same
 network - the shipped generation 504 - on 2048 held-out positions per board
-(the positions reserved by `neural/data_split.py`, which no generation has
-trained on):
+(the positions reserved by `neural/data_split.py`; the generations before
+that date learned from a corpus without the split):
 
 | board | policy head | 32 sims | 128 sims | 256 sims |
 | --- | --- | --- | --- | --- |
@@ -376,11 +389,18 @@ larger ones. Where the tables can see, the player is already close to
 exact; the boards a person actually plays on are the ones only the arena
 reaches.
 
-Search depth grows with the simulation count but slowly, since each
-doubling adds about one ply to the principal line: 6 plies at 16
-simulations, 9 at 64, 11 at 128, 12 at 256, 14 at 512. Doubling from 128 to
-256 is worth only 2.4 points of playing strength head to head, and the
-exploration constant is flat anywhere from 1.5 upward.
+The positions are drawn uniformly from all reachable ones, and most of those
+allow no mistake. Of 2,000 drawn on Chaos 5×5, 56% had an immediate win and
+22% no wrong move at all, which leaves 23% with a real decision. So 0.24% at
+256 simulations is about one real decision in a hundred.
+
+The figures in this paragraph date from 2026-09-03, from a network of about
+generation 60 with 256 channels, and have not been measured since. Search
+depth grows with the simulation count but slowly, since each doubling adds
+about one ply to the principal line: 6 plies at 16 simulations, 9 at 64, 11
+at 128, 12 at 256, 14 at 512. Doubling from 128 to 256 is worth only 2.4
+points of playing strength head to head, and the exploration constant is flat
+anywhere from 1.5 upward.
 
 How many simulations fit in the budget is a separate question, and the
 answer changed: the search evaluates a batch of leaves per network call

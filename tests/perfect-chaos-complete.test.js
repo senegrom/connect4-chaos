@@ -59,8 +59,8 @@ test('solved Chaos configurations are advertised and unsolved ones are not', () 
   assert.equal(supportsPerfectConfig(6, 7, 4, true), false);
   assert.equal(supportsPerfectConfig(6, 7, 4, false), true);
 
-  // A round may start only in a certificate's own orientation: the empty
-  // transposed board is a position the certificate never reached.
+  // A round may start only in a certificate's own orientation: no certificate
+  // covers a round that the human starts on the transposed board.
   assert.equal(supportsPerfectChaosStart(4, 5, 4, true), true);
   assert.equal(supportsPerfectChaosStart(5, 4, 4, true), false);
   assert.equal(supportsPerfectChaosStart(4, 4, 4, true), true);
