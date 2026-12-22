@@ -160,130 +160,221 @@ function nonLosingMoves(geometry, position) {
  * Independently re-solves policy handoff states with a fixed-size direct-mapped
  * table. Replacement collisions can cost work but cannot produce false hits,
  * so memory use is deterministic and an unfinished search fails closed.
+ *
+ * It has a board of its own: a byte for each column, bottom cell in the lowest
+ * bit, four columns in each of two 32-bit numbers. Seven rows and the bit a
+ * full column carries into just fit. The walk below keeps its positions in
+ * BigInt, which is plainer and fast enough for them; here, where nearly all of
+ * the time goes, that took 25 times as long, three hours for the largest
+ * policy. The functions close over plain constants for the same reason.
  */
-class IndependentExactSolver {
-  constructor(geometry, options = {}) {
-    this.geometry = geometry;
-    this.maximumNodes = options.maximumNodes ?? Infinity;
-    this.tableBits = options.tableBits ?? 22;
-    if (!Number.isInteger(this.tableBits) || this.tableBits < 8 || this.tableBits > 25) {
-      throw new RangeError('Independent verification table bits must be from 8 through 25.');
+function createExactSolver(geometry, { maximumNodes = Infinity, tableBits = 22 } = {}) {
+  const { rows, columns, connect, cellCount } = geometry;
+  if (rows > 7 || columns > 8 || connect < 2) {
+    throw new RangeError('Independent verification takes boards of up to seven rows and eight columns.');
+  }
+  if (!Number.isInteger(tableBits) || tableBits < 8 || tableBits > 25) {
+    throw new RangeError('Independent verification table bits must be from 8 through 25.');
+  }
+  const indexMask = 2 ** tableBits - 1;
+  const lowKeys = new Int32Array(indexMask + 1);
+  const highKeys = new Int32Array(indexMask + 1);
+  // 0 for an empty entry. Bits 0-1 hold the lower bound plus one, bit 2 says it
+  // is known; bits 3-4 and bit 5 say the same of the upper bound.
+  const bounds = new Uint8Array(indexMask + 1);
+  const counts = { nodes: 0, hits: 0, stores: 0, collisions: 0, tableBits };
+
+  const order = Int32Array.from(geometry.columnOrder);
+  let lowBottom = 0;
+  let highBottom = 0;
+  for (let column = 0; column < columns; column += 1) {
+    if (column < 4) lowBottom |= 1 << (8 * column);
+    else highBottom |= 1 << (8 * (column - 4));
+  }
+  const lowBoard = Math.imul(lowBottom, 2 ** rows - 1);
+  const highBoard = Math.imul(highBottom, 2 ** rows - 1);
+  // How far a mirrored board has to come down: its columns are the last of eight.
+  const mirrorShift = 8 * (8 - columns);
+
+  // The next stone of a line is up the column, or in the next column one row
+  // down, level or one row up: 1, 7, 8 or 9 bits on. Each step takes a run to
+  // one at most twice as long, so two of them find four stones.
+  const steps = [];
+  for (let length = 1; length < connect; length += steps.at(-1)) steps.push(Math.min(length, connect - length));
+  const shifts = Int32Array.from([1, 7, 8, 9].flatMap((next) => steps.map((step) => next * step)));
+  const stepCount = steps.length;
+
+  function hasLine(low, high) {
+    for (let from = 0; from < shifts.length; from += stepCount) {
+      let runLow = low;
+      let runHigh = high;
+      for (let at = from; at < from + stepCount; at += 1) {
+        const by = shifts[at];
+        runLow &= (runLow >>> by) | (runHigh << (32 - by));
+        runHigh &= runHigh >>> by;
+      }
+      if ((runLow | runHigh) !== 0) return true;
     }
-    this.size = 2 ** this.tableBits;
-    this.indexMask = BigInt(this.size - 1);
-    this.keys = new BigUint64Array(this.size);
-    this.lowerBounds = new Int8Array(this.size);
-    this.upperBounds = new Int8Array(this.size);
-    this.flags = new Uint8Array(this.size);
-    this.nodes = 0;
-    this.hits = 0;
-    this.stores = 0;
-    this.collisions = 0;
+    return false;
   }
 
-  index(key) {
-    return Number((key ^ (key >> 23n) ^ (key >> 41n)) & this.indexMask);
-  }
-
-  probe(key) {
-    const index = this.index(key);
-    if (this.keys[index] !== key + 1n) return null;
-    this.hits += 1;
-    return {
-      lower: (this.flags[index] & 1) === 0 ? -2 : this.lowerBounds[index],
-      upper: (this.flags[index] & 2) === 0 ? 2 : this.upperBounds[index],
-    };
-  }
-
-  prepare(key) {
-    const index = this.index(key);
-    const stored = this.keys[index];
-    if (stored !== 0n && stored !== key + 1n) this.collisions += 1;
-    if (stored !== key + 1n) {
-      this.keys[index] = key + 1n;
-      this.flags[index] = 0;
+  // The columns, one bit each, where a drop completes a line of these stones.
+  function winningColumns(lowMask, highMask, lowStones, highStones) {
+    const lowMoves = (lowMask + lowBottom) & lowBoard;
+    const highMoves = (highMask + highBottom) & highBoard;
+    let winning = 0;
+    for (let column = 0; column < columns; column += 1) {
+      const low = column < 4 ? lowMoves & (255 << (8 * column)) : 0;
+      const high = column < 4 ? 0 : highMoves & (255 << (8 * (column - 4)));
+      if ((low | high) !== 0 && hasLine(lowStones | low, highStones | high)) winning |= 1 << column;
     }
-    return index;
+    return winning;
   }
 
-  storeLower(key, score) {
-    const index = this.prepare(key);
-    if ((this.flags[index] & 1) !== 0 && score <= this.lowerBounds[index]) return;
-    this.lowerBounds[index] = score;
-    this.flags[index] |= 1;
-    this.stores += 1;
+  const reverseBytes = (word) => (
+    (word >>> 24) | ((word >>> 8) & 0xff00) | ((word << 8) & 0xff0000) | (word << 24));
+  // The two halves of a mirrored board: its eight bytes in reverse, moved down
+  // past the columns the board does not have.
+  function mirrorLow(low, high) {
+    if (mirrorShift >= 32) return (reverseBytes(low) >>> (mirrorShift - 32)) | 0;
+    if (mirrorShift === 0) return reverseBytes(high);
+    return (reverseBytes(high) >>> mirrorShift) | (reverseBytes(low) << (32 - mirrorShift));
   }
+  const mirrorHigh = (low) => (mirrorShift >= 32 ? 0 : (reverseBytes(low) >>> mirrorShift) | 0);
 
-  storeUpper(key, score) {
-    const index = this.prepare(key);
-    if ((this.flags[index] & 2) !== 0 && score >= this.upperBounds[index]) return;
-    this.upperBounds[index] = score;
-    this.flags[index] |= 2;
-    this.stores += 1;
-  }
-
-  visit() {
-    this.nodes += 1;
-    if (this.nodes > this.maximumNodes) {
+  function visit() {
+    counts.nodes += 1;
+    if (counts.nodes > maximumNodes) {
       const error = new RangeError('Independent classic policy replay exceeded its node limit.');
       error.code = 'CLASSIC_POLICY_VERIFY_NODE_LIMIT';
-      error.nodes = this.nodes;
+      error.nodes = counts.nodes;
       throw error;
     }
   }
 
-  search(rawPosition, alpha, beta) {
-    this.visit();
-    const canonical = canonicalize(this.geometry, rawPosition);
-    const position = canonical.position;
-    const possible = possibleMoves(this.geometry, position.mask);
-    if (possible === 0n) return DRAW;
-    if (immediateWinningMoves(this.geometry, position) !== 0n) return WIN;
+  // Keeps a lower bound (`at` 0) or an upper one (3) that says more than the
+  // entry's own. Another position's entry gives way.
+  function store(index, lowKey, highKey, score, at) {
+    if (lowKeys[index] !== lowKey || highKeys[index] !== highKey) {
+      if (bounds[index] !== 0) counts.collisions += 1;
+      bounds[index] = 0;
+      lowKeys[index] = lowKey;
+      highKeys[index] = highKey;
+    }
+    const known = bounds[index];
+    if ((known & (4 << at)) !== 0) {
+      const stored = ((known >> at) & 3) - 1;
+      if (at === 0 ? score <= stored : score >= stored) return;
+    }
+    bounds[index] = (known & ~(7 << at)) | ((4 | (score + 1)) << at);
+    counts.stores += 1;
+  }
 
-    const safe = nonLosingMoves(this.geometry, position);
-    if (safe === 0n) return LOSS;
-    if (position.moves >= this.geometry.cellCount - 2) return DRAW;
+  function search(lowStones, highStones, lowMask, highMask, moves, alpha, beta) {
+    visit();
+    // Stones and mask add up to a key no other position has, each column's sum
+    // staying within its byte. Of a position and its mirror image the one with
+    // the smaller key is searched.
+    let lowKey = (lowStones + lowMask) | 0;
+    let highKey = (highStones + highMask) | 0;
+    const lowMirror = mirrorLow(lowKey, highKey);
+    const highMirror = mirrorHigh(lowKey);
+    if ((highMirror >>> 0) < (highKey >>> 0)
+        || (highMirror === highKey && (lowMirror >>> 0) < (lowKey >>> 0))) {
+      lowKey = lowMirror;
+      highKey = highMirror;
+      const mirroredMask = mirrorLow(lowMask, highMask);
+      highMask = mirrorHigh(lowMask);
+      lowMask = mirroredMask;
+      lowStones = (lowKey - lowMask) | 0;
+      highStones = (highKey - highMask) | 0;
+    }
 
-    const cached = this.probe(canonical.key);
-    if (cached) {
-      if (cached.lower >= beta) return cached.lower;
-      if (cached.upper <= alpha) return cached.upper;
-      alpha = Math.max(alpha, cached.lower);
-      beta = Math.min(beta, cached.upper);
+    const lowMoves = (lowMask + lowBottom) & lowBoard;
+    const highMoves = (highMask + highBottom) & highBoard;
+    if ((lowMoves | highMoves) === 0) return DRAW;
+    if (winningColumns(lowMask, highMask, lowStones, highStones) !== 0) return WIN;
+
+    // A move is safe if the opponent cannot win after it. It has to take the one
+    // cell they threaten now, if there is one, and as it leaves their stones
+    // alone, the only cell it can add to that is the one on top of its own.
+    const lowOther = lowStones ^ lowMask;
+    const highOther = highStones ^ highMask;
+    const threats = winningColumns(lowMask, highMask, lowOther, highOther);
+    if ((threats & (threats - 1)) !== 0) return LOSS;
+    let safe = 0;
+    for (let column = 0; column < columns; column += 1) {
+      if (threats !== 0 && threats !== (1 << column)) continue;
+      const low = column < 4 ? lowMoves & (255 << (8 * column)) : 0;
+      const high = column < 4 ? 0 : highMoves & (255 << (8 * (column - 4)));
+      if ((low | high) !== 0
+          && !hasLine(lowOther | ((low << 1) & lowBoard), highOther | ((high << 1) & highBoard))) safe |= 1 << column;
+    }
+    if (safe === 0) return LOSS;
+    if (moves >= cellCount - 2) return DRAW;
+
+    // The low bits of key ^ key >> 23 ^ key >> 41.
+    const index = (lowKey ^ ((lowKey >>> 23) | (highKey << 9)) ^ (highKey >>> 9)) & indexMask;
+    const known = lowKeys[index] === lowKey && highKeys[index] === highKey ? bounds[index] : 0;
+    if (known !== 0) {
+      counts.hits += 1;
+      const lower = (known & 4) === 0 ? -2 : (known & 3) - 1;
+      const upper = (known & 32) === 0 ? 2 : ((known >> 3) & 3) - 1;
+      if (lower >= beta) return lower;
+      if (upper <= alpha) return upper;
+      if (lower > alpha) alpha = lower;
+      if (upper < beta) beta = upper;
       if (alpha >= beta) return alpha;
     }
 
-    for (const column of this.geometry.columnOrder) {
-      const move = moveForColumn(this.geometry, position.mask, column);
-      if ((safe & move) === 0n) continue;
-      const childValue = this.search(play(position, move), -beta, -alpha);
-      const value = childValue === DRAW ? DRAW : -childValue;
+    for (let at = 0; at < columns; at += 1) {
+      const column = order[at];
+      if ((safe & (1 << column)) === 0) continue;
+      const low = column < 4 ? lowMoves & (255 << (8 * column)) : 0;
+      const high = column < 4 ? 0 : highMoves & (255 << (8 * (column - 4)));
+      // `| 0` keeps a draw 0 rather than -0.
+      const value = -search(lowOther, highOther, lowMask | low, highMask | high, moves + 1, -beta, -alpha) | 0;
       if (value >= beta) {
-        this.storeLower(canonical.key, value);
+        store(index, lowKey, highKey, value, 0);
         return value;
       }
       if (value > alpha) alpha = value;
     }
-    this.storeUpper(canonical.key, alpha);
+    store(index, lowKey, highKey, alpha, 3);
     return alpha;
   }
 
-  solve(position) {
+  // One of the walk's bit sets as the two halves.
+  function halves(bits) {
+    const words = [0, 0];
+    for (let column = 0; column < columns; column += 1) {
+      const cells = Number((bits >> BigInt(column * geometry.stride)) & geometry.columnWithSentinel);
+      words[column < 4 ? 0 : 1] |= cells << (8 * (column % 4));
+    }
+    return words;
+  }
+
+  /** The exact value, for the player to move, of a position of the walk. */
+  function solve(position) {
+    const [lowStones, highStones] = halves(position.current);
+    const [lowMask, highMask] = halves(position.mask);
     let minimum = LOSS;
     let maximum = WIN;
     while (minimum < maximum) {
       const middle = minimum + Math.floor((maximum - minimum) / 2);
-      const value = this.search(position, middle, middle + 1);
+      const value = search(lowStones, highStones, lowMask, highMask, position.moves, middle, middle + 1);
       if (value <= middle) maximum = value;
       else minimum = value;
     }
     return minimum;
   }
+
+  return { solve, counts };
 }
 
 export function replayPerfectClassicPolicy(policy, options = {}) {
   const geometry = createGeometry(policy.rows, policy.columns, policy.connect);
-  const exact = new IndependentExactSolver(geometry, {
+  const exact = createExactSolver(geometry, {
     maximumNodes: options.maximumExactNodes ?? Infinity,
     tableBits: options.exactTableBits ?? 22,
   });
@@ -402,11 +493,11 @@ export function replayPerfectClassicPolicy(policy, options = {}) {
     terminalAiWins,
     terminalAiLosses,
     terminalDraws,
-    exactNodes: exact.nodes,
-    exactTableHits: exact.hits,
-    exactTableStores: exact.stores,
-    exactTableCollisions: exact.collisions,
-    exactTableBits: exact.tableBits,
+    exactNodes: exact.counts.nodes,
+    exactTableHits: exact.counts.hits,
+    exactTableStores: exact.counts.stores,
+    exactTableCollisions: exact.counts.collisions,
+    exactTableBits: exact.counts.tableBits,
   };
 }
 

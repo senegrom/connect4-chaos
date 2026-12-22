@@ -8,6 +8,7 @@ import process from 'node:process';
 import { fail, integerOption, parseArguments as parseCommand } from './cli-options.mjs';
 import { isEntryPoint } from './entry-point.mjs';
 import { requireValues } from './option-values.mjs';
+import { replayPerfectClassicPolicy } from './perfect-classic-policy.mjs';
 import {
   COLUMN_ORDER, HEIGHT, WIDTH, hasAlignment, mirrorBits, moveForColumn, parseScoredLine, play, possibleMoves,
 } from './standard-board.mjs';
@@ -439,12 +440,10 @@ function strategyLookup(entries) {
 
 // Replays the closure structurally: every covered AI position has an entry
 // whose move is legal, every opponent reply is followed, and no entry is
-// unreachable. It does not re-solve the handoff positions - on the committed
-// strategy that costs about nine hours of exact search - so the stored
-// outcomes are checked only where the closure itself decides them: a move
-// that ends the game must store that result, and a move that lets the
-// opponent win at once may not store a draw or a win. That the stored moves
-// are optimal rests on the oracle that generated them.
+// unreachable. It does not solve the handoff positions, so the stored outcomes
+// are checked only where the closure itself decides them: a move that ends
+// the game must store that result, and a move that lets the opponent win at
+// once may not store a draw or a win. proveStrategy checks all of them.
 export function verifyClosure(decoded) {
   const lookup = strategyLookup(decoded.entries);
   const usedKeys = new Set();
@@ -528,6 +527,36 @@ export function verifyClosure(decoded) {
     );
   }
   return roleResults;
+}
+
+/**
+ * Proves every stored outcome, without the oracle that generated them: the
+ * release gate's replay of the other classic boards follows each role's
+ * closure, solves every handoff position with its own exact solver, and
+ * requires each entry to store the value its move forces. `proof` is the
+ * manifest's: each role's value from the empty board, and how many positions
+ * its closure has with either side to move. A role's value is a lower bound on
+ * what that side can get, so two opposite ones are the value of the game.
+ */
+export function proveStrategy(decoded, proof) {
+  const closure = verifyClosure(decoded);
+  const lookup = strategyLookup(decoded.entries);
+  const roles = Object.fromEntries([['first', ROLE_FIRST], ['second', ROLE_SECOND]].map(([name, role]) => [
+    name, replayPerfectClassicPolicy({
+      rows: HEIGHT,
+      columns: WIDTH,
+      connect: 4,
+      role,
+      handoffRemaining: decoded.handoffRemaining,
+      entryCount: closure[name]?.decisions,
+      lookupKey: (key) => lookup.get(key),
+      ...proof?.[name],
+    }),
+  ]));
+  if (roles.first.rootValue !== -roles.second.rootValue) {
+    throw new Error(`The roles do not prove one value: ${roles.first.rootValue} and ${roles.second.rootValue}.`);
+  }
+  return { value: roles.first.rootValue, ...roles };
 }
 
 export async function buildStrategy({
@@ -631,6 +660,12 @@ async function verifyCommand(options) {
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }
 
+async function proveCommand(options) {
+  const decoded = decodeStrategy(await readFile(options.input ?? 'assets/perfect-strategy.bin'));
+  const { proof } = JSON.parse(await readFile(options.manifest ?? 'data/perfect-strategy.manifest.json', 'utf8'));
+  process.stdout.write(`${JSON.stringify(proveStrategy(decoded, proof), null, 2)}\n`);
+}
+
 // The options each command reads. Anything else is refused rather than
 // ignored: `verify --inptu candidate.bin` verified the committed strategy.
 // Each takes a value, refused before the oracle starts when it is missing or
@@ -640,20 +675,22 @@ const COMMAND_OPTIONS = Object.freeze({
   build: ['oracle', 'oracle_book', 'exact_table', 'output', 'manifest', 'handoff_remaining', 'workers',
     'roles', 'source'],
   verify: ['input'],
+  prove: ['input', 'manifest'],
 });
 
 export function parseArguments(argv) {
   return requireValues(parseCommand(argv, COMMAND_OPTIONS, {
     usage: 'Usage:\n'
       + '  node scripts/perfect-strategy.mjs build --oracle ./c4solver --oracle-book ./7x6.book --exact-table assets/perfect-book.bin\n'
-      + '  node scripts/perfect-strategy.mjs verify --input assets/perfect-strategy.bin',
+      + '  node scripts/perfect-strategy.mjs verify --input assets/perfect-strategy.bin\n'
+      + '  node scripts/perfect-strategy.mjs prove --input assets/perfect-strategy.bin',
   }));
 }
 
 async function main() {
   const options = parseArguments(process.argv.slice(2));
-  if (options.command === 'build') await buildCommand(options);
-  else await verifyCommand(options);
+  const commands = { build: buildCommand, verify: verifyCommand, prove: proveCommand };
+  await commands[options.command](options);
 }
 
 if (isEntryPoint(import.meta.url)) main().catch(fail);

@@ -71,5 +71,15 @@
       "visited": 928285
     }
   },
+  "proof": {
+    "first": {
+      "rootValue": 1,
+      "closureStates": 339234
+    },
+    "second": {
+      "rootValue": -1,
+      "closureStates": 1131738
+    }
+  },
   "generatedAt": null
 }

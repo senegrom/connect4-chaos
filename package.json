@@ -14,6 +14,7 @@
     "ci": "npm run check && npm run test:ci && npm run classic:verify && npm run classic:policy:verify && npm run chaos:complete:verify",
     "test:coverage": "node --experimental-test-coverage --test",
     "strategy:verify": "node scripts/perfect-strategy.mjs verify --input assets/perfect-strategy.bin",
+    "strategy:prove": "node scripts/perfect-strategy.mjs prove --input assets/perfect-strategy.bin",
     "classic:verify": "node scripts/perfect-classic.mjs verify",
     "classic:solve": "node scripts/perfect-classic.mjs solve",
     "classic:policy:verify": "node scripts/perfect-classic-policy-generator.mjs verify",
