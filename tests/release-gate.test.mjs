@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 
 import { job, needs, runKeys, scripts, workflow } from './workflows.mjs';
@@ -296,6 +296,19 @@ test('Pages requires the same-commit Chaos prefix certificate replay', () => {
   assert.match(verify, /ref: \$\{\{ github\.sha \}\}/);
   assert.match(verify, /npm run chaos:prefix:verify-reference/);
   assert.doesNotMatch(verify, /^\s+(if|continue-on-error):|\|\| true/m);
+});
+
+test('Pages requires the proofs of the 6x7 strategy and of the 5x7 Chaos win', () => {
+  assert.ok(needs(ci, 'pages')?.includes('strategy-proof'));
+  const gate = job(ci, 'strategy-proof');
+  const commands = scripts(gate).map(({ script }) => script);
+  assert.deepEqual(commands, ['npm run strategy:prove', 'npm run chaos:win:verify']);
+  assert.equal(runKeys(gate), commands.length);
+  assert.doesNotMatch(gate, /^[ -]*(if|continue-on-error):/m);
+  // Each without an argument that would have it check less, or another file.
+  const { scripts: named } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(named['strategy:prove'], 'node scripts/perfect-strategy.mjs prove --input assets/perfect-strategy.bin');
+  assert.equal(named['chaos:win:verify'], 'node scripts/perfect-chaos-win.mjs');
 });
 
 test('Pages requires the neural strength benchmark, run on the real network', () => {
