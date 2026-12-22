@@ -15,12 +15,13 @@ import { fileURLToPath } from 'node:url';
 
 import { integerOption, parseOptions } from './cli-options.mjs';
 import { isEntryPoint } from './entry-point.mjs';
+import { requireValues } from './option-values.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const VERIFIER = join(ROOT, 'scripts', 'perfect-classic-policy.mjs');
 const ROOT_VALUES = join(ROOT, 'data', 'perfect-classic-root-values.json');
 // A catalog names its policies as plain files beside the manifest; anything
-// else could make the replay read bytes from outside the hashed catalog.
+// else could make the replay read bytes from outside the catalog.
 const POLICY_FILE = /^\.\/[A-Za-z0-9][A-Za-z0-9._-]*\.bin$/;
 
 // The options the runner reads. Anything else is refused rather than
@@ -31,19 +32,8 @@ const POLICY_FILE = /^\.\/[A-Za-z0-9][A-Za-z0-9._-]*\.bin$/;
 const OPTIONS = Object.freeze(['reference', 'workers', 'verify_table_bits',
   'maximum_verify_nodes', 'root_values']);
 
-// parseOptions reads a bare option as true and keeps the '' of an unset shell
-// variable. This is requireValues (option-values.mjs) for a script whose
-// options each take one value, written out here because a module this one
-// imports joins the release gate's fingerprint, and every edit to it would
-// then cost a replay.
 export function parseArguments(argv) {
-  const options = parseOptions(argv, OPTIONS, 'verify-perfect-classic-parallel');
-  for (const [name, value] of Object.entries(options)) {
-    if (value === true || value === '') {
-      throw new RangeError(`--${name.replaceAll('_', '-')} requires a value.`);
-    }
-  }
-  return options;
+  return requireValues(parseOptions(argv, OPTIONS, 'verify-perfect-classic-parallel'));
 }
 
 // `running` holds the child until it closes, so that a failed replay can stop
@@ -337,9 +327,9 @@ export async function verifyPerfectClassicCatalogParallel(rawOptions = {}) {
       );
       return record;
     });
-    // The statement the receipt certifies, on what the replays proved. With
-    // verifyOne holding each to its declared value it repeats checkCatalog's
-    // check, and stays in case that ever changes.
+    // The statement the gate makes, on what the replays proved. With verifyOne
+    // holding each to its declared value it repeats checkCatalog's check, and
+    // stays in case that ever changes.
     checkPairs(valuesByBoard(replay), published, 'proves');
 
     const summary = {

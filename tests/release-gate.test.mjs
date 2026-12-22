@@ -4,8 +4,7 @@ import test from 'node:test';
 
 import { job, needs, runKeys, scripts, workflow } from './workflows.mjs';
 
-// How CI gates Pages. The classic replay workflow's own steps, receipt and
-// fingerprint are pinned in tests/replay-cache.test.mjs.
+// How CI gates Pages.
 const ci = workflow('ci.yml');
 const browser = workflow('browser-regressions.yml');
 
@@ -27,9 +26,8 @@ test('Pages needs every other CI job, and deploys only when CI calls it', () => 
 // The ways of passing a failed check that the tests below know, as they are
 // found in the text of a job or of a workflow. continue-on-error or `||` on a
 // flaky browser leg or smoke would let a commit whose checks fail deploy.
-// always() or !cancelled() would run a later step after a check failed: the
-// classic replay's receipt, saved after a failed replay, would let the next
-// push skip it.
+// always() or !cancelled() would run a later step, or the deploy itself, after
+// a check failed.
 function masks(text) {
   const found = [];
   for (const [mask, pattern] of [
@@ -113,8 +111,8 @@ function conditions(source, load) {
 
 // A job Pages needs gates nothing once it cannot fail, so none of them, and
 // no workflow one of them calls, may hold a mask that masks() knows. Any
-// condition could skip a check: the only ones are the evidence upload after a
-// failure and the classic replay's receipt (tests/replay-cache.test.mjs).
+// condition could skip a check: the only one is on the evidence upload after a
+// failure.
 //
 // This is a tripwire for those masks, not proof that a failed check fails
 // its job. It reads the workflows' text and runs nothing, so it cannot see a
@@ -127,9 +125,7 @@ function conditions(source, load) {
 // the scripts the jobs run, pin the checks that must be there.
 test('no job Pages needs passes a failed check in a way this test knows', () => {
   assert.deepEqual(masked(), [], 'a job Pages needs, or a workflow one of them calls, lets a failed check pass');
-  assert.deepEqual(conditions().sort(), ['failure()', "steps.replayed.outputs.cache-hit != 'true'",
-    "steps.replayed.outputs.cache-hit != 'true'", "steps.replayed.outputs.cache-hit == 'true'"],
-  'a condition could skip a check, or run a step after one failed');
+  assert.deepEqual(conditions(), ['failure()'], 'a condition could skip a check, or run a step after one failed');
 });
 
 // The test above reads the real workflows, where it finds nothing, as it
@@ -214,19 +210,19 @@ test('each known way of passing a failed check is found in a step that uses it',
   ]) {
     assert.deepEqual(masks(text), found, text);
   }
-  // What the jobs do today is none of them: a block scalar's `|`, with a
-  // comment after it or without, a comment that holds a `|`, a `!` or a
-  // `run:`, a `|` under another key of the step, a set that switches nothing
-  // off, and a pipeline in a step that names bash, before its script or
-  // after it, on the runners the jobs use.
+  // None of these is one: a block scalar's `|`, with a comment after it or
+  // without, a comment that holds a `|`, a `!` or a `run:`, a `|` under
+  // another key of the step, a set that switches nothing off, and a pipeline
+  // in a step that names bash, before its script or after it, on the runners
+  // the jobs use.
   for (const text of [
     step('run: |', '  # tee | nothing', '  # ! nothing', '  npm run ci', '  set -x', '  set -e +x'),
     step('run: |', '  # to run: npm test', '  npm run ci'),
     step('run: npm run ci', 'env:', "  SKIPPED: 'slow|flaky'"),
     step('run: |', '  shopt -s nullglob', '  shopt -u nullglob', '  npm run ci'),
     step('run: | # the checks', '  npm run ci'),
-    step('shell: bash', 'run: |', '  set -euo pipefail', '  git ls-tree -r HEAD | sha256sum | cut -d" " -f1'),
-    step('name: Fingerprint', 'run: git ls-tree -r HEAD | sha256sum', 'shell: bash'),
+    step('shell: bash', 'run: |', '  set -euo pipefail', '  git ls-files | sort | sha256sum'),
+    step('name: Count the files', 'run: git ls-files | wc -l', 'shell: bash'),
     `    runs-on: ubuntu-24.04\n${step('run: npm run ci')}`,
     `    runs-on: macos-latest # for clang\n${step('run: npm run ci')}`,
   ]) {
@@ -238,16 +234,15 @@ test('each known way of passing a failed check is found in a step that uses it',
 // able to deploy: pages.yml had a trigger of its own until 2026-09-08. A
 // workflow that CI calls can also be run by hand, where a deploy job in it
 // would wait for nothing, and a second deploying job in CI would not wait
-// for the jobs beside it. Two workflows stand apart from CI: CodeQL scans on
-// its own triggers (#141), and the keepalive re-runs the classic replay so
-// that its receipt is not evicted. A new workflow fails here until CI calls
-// it or it is put with those two.
+// for the jobs beside it. One workflow stands apart from CI: CodeQL scans on
+// its own triggers (#141). A new workflow fails here until CI calls it or it
+// is put with that one.
 test('nothing but the pages job of CI can deploy the site', () => {
   const deploys = /pages\.yml|pages: write|deploy-pages|upload-pages-artifact/;
   const others = readdirSync(new URL('../.github/workflows/', import.meta.url))
     .filter((name) => !['ci.yml', 'pages.yml'].includes(name)).sort();
   const called = gates().map(([name]) => name);
-  assert.deepEqual(others.filter((name) => !called.includes(name)), ['codeql.yml', 'replay-receipt-keepalive.yml'],
+  assert.deepEqual(others.filter((name) => !called.includes(name)), ['codeql.yml'],
     'a workflow that CI does not call, and that this test does not know');
   for (const name of others) {
     assert.doesNotMatch(workflow(name), deploys, `${name} could deploy the site, and Pages waits for none of its runs`);
@@ -259,12 +254,29 @@ test('nothing but the pages job of CI can deploy the site', () => {
   }
 });
 
-test('Pages requires same-commit committed classic-policy verification', () => {
+test('Pages requires a full replay of the classic catalog on the same commit, every time', () => {
   assert.ok(needs(ci, 'pages')?.includes('classic-policies'), 'separate workflows do not gate deployment');
   assert.doesNotMatch(job(ci, 'pages'), /always\(|!cancelled\(|continue-on-error:/);
   const gate = job(ci, 'classic-policies');
   assert.match(gate, /uses: \.\/\.github\/workflows\/verify-perfect-classic-policies\.yml/);
   assert.doesNotMatch(gate, /^    (if|continue-on-error):/m);
+
+  // On this commit and no other, with nothing that could pass for a replay:
+  // no path filter, no condition, and no cache to remember an earlier run by.
+  const classic = workflow('verify-perfect-classic-policies.yml');
+  const triggers = classic.slice(classic.indexOf('\non:\n'), classic.indexOf('\npermissions:'));
+  assert.equal(triggers.trim(), 'on:\n  workflow_call:\n  workflow_dispatch:');
+  const verify = job(classic, 'verify');
+  assert.match(verify, /ref: \$\{\{ github\.sha \}\}/);
+  assert.doesNotMatch(verify, /^[ -]*(if|continue-on-error):/m);
+  assert.doesNotMatch(verify, /actions\/cache/);
+  // The runner replays the whole catalog against the published root values. An
+  // option more could cap its nodes, which makes a sample of the proof, or
+  // name other root values, and a line before it could end the script.
+  const steps = scripts(verify);
+  assert.deepEqual(steps.map(({ shell }) => shell), ['bash']);
+  assert.deepEqual(steps[0].script.split('\n').filter((line) => !line.startsWith('#')), ['set -euo pipefail',
+    'node scripts/verify-perfect-classic-parallel.mjs \\', '--reference data/perfect-classic/manifest.json \\', '--workers 4']);
 });
 
 test('Pages requires the same-commit Chaos prefix certificate replay', () => {
@@ -316,6 +328,12 @@ test('Pages requires the same-commit Darwin native builds, unconditionally', () 
     'npm run chaos:prefix:verify']) {
     assert.ok(darwin.includes(command), `Darwin gate must exercise ${command}`);
   }
+});
+
+test('training CI runs the arena wrapper and CLI regression tests', () => {
+  assert.match(job(ci, 'training-regressions'), /python -m neural\.test_modal_arena/);
+  const pages = needs(ci, 'pages');
+  assert.ok(pages?.includes('test') && pages.includes('training-regressions'));
 });
 
 test('every browser scenario suite uses the shared pre-teardown evidence runner', () => {

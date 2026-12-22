@@ -1,7 +1,5 @@
-// Classic policies as the page uses them: the decoded format with a board
-// lookup, and the catalog loader. The release gate replays the catalog
-// through perfect-classic-format.js alone, so an edit here, or to the rules
-// and transport this module uses, costs no replay.
+// Classic policies as the page uses them: the decoded format
+// (perfect-classic-format.js) with a board lookup, and the catalog loader.
 import {
   boardToClassicBitboard, canonicalClassicPosition, moveForColumn,
 } from './classic-geometry.js';

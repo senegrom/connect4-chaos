@@ -1,9 +1,7 @@
 // The classic policy format, C4VPOL1: its header and record checks, and the
-// record stored under a canonical key. It lives apart from
-// perfect-classic-policy.js because the release gate replays the classic
-// catalog through it: an edit here costs a replay, an edit to the page's
-// board lookup or catalog loader, or to the rules and transport they use,
-// does not.
+// record stored under a canonical key. The page's board lookup and catalog
+// loader are in perfect-classic-policy.js; the release gate replays the
+// classic catalog through this module alone.
 import { ascii, bytesFrom } from './bytes.js';
 
 const MAGIC = 'C4VPOL1\0';
