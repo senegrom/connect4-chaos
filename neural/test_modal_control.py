@@ -1,7 +1,7 @@
 """CLI status/options and stop-file submission boundaries, without remote compute.
 
 Execute the production entrypoint and driver bodies; only remote calls, the
-clock and mirrors are replaced. No Modal deployment or GPU is needed.
+clock is replaced. No Modal deployment or GPU is needed.
 """
 from __future__ import annotations
 
@@ -203,10 +203,10 @@ class EntrypointTests(unittest.TestCase):
 
 
 class ShutdownTests(unittest.TestCase):
-    def run_driver(self, phase, *, mirror=False, remove_stop=False, transient=False):
-        """Request a stop at `phase` - startup, a spawn, poll or mirror of a
-        role, the next sleep or a submission's backoff - and check that the
-        driver drains: nothing submitted after it, everything collected."""
+    def run_driver(self, phase, *, remove_stop=False, transient=False):
+        """Request a stop at `phase` - startup, a spawn or poll of a role,
+        the next sleep or a submission's backoff - and check that the driver
+        drains: nothing submitted after it, everything collected."""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             stop = root / "modal-loop.stop"
@@ -241,22 +241,14 @@ class ShutdownTests(unittest.TestCase):
                     stop.unlink(missing_ok=True)
                 return False
 
-            def mirrored(kind, copy):
-                def mirror(name):
-                    event(f"mirror:{kind}")
-                    return copy(name)
-                return mirror
-
             event("startup")
             # Gen 5 from big4 with two actors and an arena every five
             # generations: the first learner's checkpoint makes one due.
             state = scripted_driver(
                 root, argv=["big4-abc.pt", "5", "2", "1", "1", "1", "4e-4", "20", "1000", "64", "5", "5"],
                 script={kind: poll(kind) for kind in ROLES}, spawn_errors={kind: spawn(kind) for kind in ROLES},
-                stop_when=sleep, env={"C4_MIRROR": "1" if mirror else "0"}, max_ticks=30,
-                overrides=dict(published_history=lambda: [f"big{n}-abc.pt" for n in range(5)],
-                               mirror_model=mirrored("model", lambda name: root / name),
-                               fetch_shard=mirrored("shard", lambda name: (root / name, 1000))))
+                stop_when=sleep, max_ticks=30,
+                overrides=dict(published_history=lambda: [f"big{n}-abc.pt" for n in range(5)]))
             self.assertIsNone(state.error)
             self.assertEqual(state.journal["calls"], [], "a drained driver leaves an empty journal")
         self.assertTrue(requested, "scenario never requested shutdown")
@@ -281,11 +273,6 @@ class ShutdownTests(unittest.TestCase):
 
     def test_stop_during_actor_poll_is_checked_before_arena(self):
         self.assertNotIn("arena", self.run_driver("poll:actor")[0])
-
-    def test_stop_during_each_mirror_is_checked_before_arena(self):
-        for phase in ("mirror:model", "mirror:shard"):
-            with self.subTest(phase=phase):
-                self.assertNotIn("arena", self.run_driver(phase, mirror=True)[0])
 
     def test_stop_during_learner_submission_prevents_actor_submissions(self):
         self.assertEqual(self.run_driver("spawn:learner")[0], ["learner"])

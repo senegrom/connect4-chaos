@@ -170,7 +170,7 @@ def load_validation_shard(path, limit):
     require_current_format(shard, path)
     if shard.get("split") != "validation":
         raise ValueError(f"{path} declares {shard.get('split')!r}, expected validation")
-    chunks = list(filtered_chunks(shard, [], validation=True, limit=limit, trusted_partition=True))
+    chunks = list(filtered_chunks(shard, [], validation=True, limit=limit))
     if not chunks:
         raise ValueError(f"{path}: no reserved validation positions; rebuild the validation shard")
     return {key: torch.cat([chunk[key] for chunk in chunks]) if key in SAMPLE_FIELDS else value

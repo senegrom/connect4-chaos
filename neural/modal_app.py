@@ -265,7 +265,8 @@ def learn(gen: int, init_model: str, steps: int = 6000, batch: int = 1024, lr: f
           replay_fraction: float = 0.75, replay_window: int = 4_000_000,
           exact_subdir: str = "datasets-v3", replay_subdir: str = "replay-gpu",
           profile_steps: int = 0, entropy_bonus: float = 0.0, root_value_weight: float = 0.0,
-          allow_no_exact: bool = False, holdout_configs: str = "", warmup_steps: int = -1):
+          allow_no_exact: bool = False, holdout_configs: str = "", warmup_steps: int = -1,
+          action_value_weight: float = 0.0):
     """One learner generation on one GPU: warm-starts from models/<init_model>,
     trains neural.distill on the exact shards in <exact_subdir>/ plus the
     newest replay_window self-play positions (gunzipped from <replay_subdir>/
@@ -280,7 +281,7 @@ def learn(gen: int, init_model: str, steps: int = 6000, batch: int = 1024, lr: f
     import shutil
 
     from neural.checkpoint_lineage import lineage_record, write_lineage
-    from neural.distill import training_holdouts
+    from neural.distill import tested_boards, training_holdouts
     from neural.replay_staging import stage_replay, validate_window
 
     validate_window(replay_window)
@@ -312,7 +313,8 @@ def learn(gen: int, init_model: str, steps: int = 6000, batch: int = 1024, lr: f
     replay_dir = Path(f"/tmp/replay-{gen}")
     shutil.rmtree(replay_dir, ignore_errors=True)
     replay_dir.mkdir(parents=True)
-    replay_stats = stage_replay(f"{TABLES}/{replay_subdir}", replay_dir, replay_window, holdout_shapes)
+    replay_stats = stage_replay(f"{TABLES}/{replay_subdir}", replay_dir, replay_window, holdout_shapes,
+                                tested_boards([exact_dir]))
     positions, staged_shards = replay_stats["positions"], replay_stats["shards"]
     skipped, excluded = replay_stats["skipped"], replay_stats["excluded"]
     staged = time.time() - started
@@ -326,6 +328,7 @@ def learn(gen: int, init_model: str, steps: int = 6000, batch: int = 1024, lr: f
                DISTILL_REPLAY_WINDOW=str(replay_window), DISTILL_PROFILE_STEPS=str(profile_steps),
                DISTILL_ENTROPY_BONUS=str(entropy_bonus), DISTILL_HOLDOUT_CONFIGS=holdout_spec,
                DISTILL_ROOT_VALUE_WEIGHT=str(root_value_weight),
+               DISTILL_ACTION_VALUE_WEIGHT=str(action_value_weight),
                DISTILL_ALLOW_NO_EXACT="1" if allow_no_exact else "0")
     init_optimizer = Path(f"{TABLES}/models/{init_model}.opt")
     if init_optimizer.exists():
@@ -503,7 +506,7 @@ def main(task: str, rows: int = 4, columns: int = 4, connect: int = 4, mode: str
          graphs: bool = True, profile: bool = False, channels_last: bool = True,
          module: str = "test_graph_search", args: Optional[str] = None,
          entropy_bonus: float = 0.0, q_seed: bool = True,
-         policy_target: str = "visits", root_value_weight: float = 0.0,
+         policy_target: str = "visits", root_value_weight: float = 0.0, action_value_weight: float = 0.0,
          replay_subdir: str = "replay-gpu", exact_subdir: str = "datasets-v3",
          allow_no_exact: bool = False,
          profile_steps: int = 0, fused: bool = True,
@@ -598,7 +601,8 @@ def main(task: str, rows: int = 4, columns: int = 4, connect: int = 4, mode: str
         result = learn.remote(gen, model, steps, batch, lr, 0.75, replay_window,
                               exact_subdir=exact_subdir, replay_subdir=replay_subdir,
                               profile_steps=profile_steps, entropy_bonus=entropy_bonus,
-                              root_value_weight=root_value_weight, allow_no_exact=allow_no_exact,
+                              root_value_weight=root_value_weight, action_value_weight=action_value_weight,
+                              allow_no_exact=allow_no_exact,
                               holdout_configs=holdout_configs)
         print(json.dumps({k: v for k, v in result.items() if k not in ("lines", "err", "profile")}, indent=2))
         print("\n".join(result["lines"]) or result["err"][-800:])

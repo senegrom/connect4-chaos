@@ -26,7 +26,7 @@ from torch import nn
 from . import export_onnx as export
 from . import import_onnx
 from .gpu_selfplay import _prepare_network
-from .model import PolicyValueNet
+from .model import fold_batchnorm, PolicyValueNet
 
 
 def import_network(model, planes, legal):
@@ -295,13 +295,36 @@ class ImportRoundTripTests(unittest.TestCase):
         far = import_onnx.train_mode_deviation(raw, self.planes[batch], self.legal[batch])
         self.assertGreater(far["value"][0], 1e-2)
 
+    def test_filters_come_back_at_the_size_they_had_in_training(self):
+        # Folding leaves them at the size of their normalisation, and the
+        # output cannot tell: a learner would turn a small filter faster.
+        arch, folded, heads = import_onnx.folded_weights(self.model)
+        weight, bias = folded[1]
+        folded[1] = (weight.clone(), bias)
+        folded[1][0][0] = 1e-9                            # a dead filter: its direction is noise
+        net, norms = import_onnx.build_network(arch, folded, heads)
+        layers = [("stem", net.stem[0]), ("column", net.column_features[0])]
+        layers += [("tower", conv) for block in net.tower for conv in (block.conv1, block.conv2)]
+        for layer, conv in layers:
+            sizes = conv.weight.detach().flatten(1).pow(2).mean(dim=1).sqrt()
+            wanted = torch.full_like(sizes, import_onnx.FILTER_RMS[layer])
+            if conv is net.tower[0].conv1:
+                wanted[0] = 1e-9
+            torch.testing.assert_close(sizes, wanted, rtol=1e-5, atol=0, msg=layer)
+        before = self.outputs(net)
+        import_onnx.calibrate(net, norms, self.planes[:96], self.legal[:96])
+        for name, got, want in zip(("policy", "value", "q"), self.outputs(net), before):
+            finite = torch.isfinite(want)
+            torch.testing.assert_close(got[finite], want[finite], rtol=0, atol=1e-4, msg=name)
+
     def test_half_precision_exports_with_casts_import_their_rounded_weights(self):
         half = half_precision(self.model)
         imported, _ = import_network(half, self.planes[:96], self.legal[:96])
         _, folded, heads = import_onnx.folded_weights(self.model)
         rounded = lambda weight: weight.half().float()
-        self.assertTrue(torch.equal(imported.stem[0].weight, rounded(folded[0][0])))
-        self.assertTrue(torch.equal(imported.tower[1].conv2.weight, rounded(folded[4][0])))
+        refolded = fold_batchnorm(imported)
+        for got, want in ((refolded.stem[0], folded[0]), (refolded.tower[1].conv2, folded[4])):
+            torch.testing.assert_close(got.weight, rounded(want[0]), rtol=1e-5, atol=1e-7)
         # The drop heads were MatMul constants, stored transposed.
         self.assertTrue(torch.equal(imported.drop_q.weight, rounded(self.net.drop_q.weight.detach())))
         self.assertTrue(torch.equal(imported.value.weight, rounded(self.net.value.weight.detach())))

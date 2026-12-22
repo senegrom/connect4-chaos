@@ -104,7 +104,7 @@ jobs:
           # one serve any package name.
           pip install --index-url https://download.pytorch.org/whl/cpu "$(grep '^torch==' neural/requirements.txt)"
           pip install -r neural/requirements.txt
-      - name: Training defaults, holdout, mirror publication and sample bounds
+      - name: Training defaults, holdout, replay staging and sample bounds
         run: |
           python -m neural.test_review
           python -m neural.test_rereview
@@ -125,7 +125,9 @@ jobs:
           python -c "from neural.test_gpu_mcts import test_fold_batchnorm, test_padding, test_repetition; test_repetition('cpu'); test_padding('cpu'); test_fold_batchnorm('cpu')"
           python -m neural.test_modal_loop
           python -m neural.test_modal_control
+          python -m neural.test_modal_resume
           python -m neural.test_modal_review
+          python -m neural.test_modal_functions
           python -m neural.test_modal_arena
           python -m neural.test_arena
           python -m neural.test_search_history

@@ -236,7 +236,7 @@ class NativeTableDatasetTests(unittest.TestCase):
                         table.value_of(empty_state(*requested[:2]))
                 rows, cols, connect, chaos = requested
                 with self.assertRaises(ValueError), patch.object(torch, 'save') as save:
-                    build(Path(temp), 1, f'{source}:{rows}:{cols}:{connect}:{"chaos" if chaos else "classic"}', 4, 1)
+                    build(Path(temp), 1, f'{source}:{rows}:{cols}:{connect}:{"chaos" if chaos else "classic"}', 1)
                 save.assert_not_called()
                 self.assertEqual(list(Path(temp).iterdir()), [])
 
@@ -252,7 +252,7 @@ class NativeTableDatasetTests(unittest.TestCase):
             last.write_bytes(data)
             output = root / 'dataset'; output.mkdir()
             with self.assertRaises(ValueError), patch.object(torch, 'save') as save:
-                build(output, 1, f'{source}:4:4:4:classic', 4, 1)
+                build(output, 1, f'{source}:4:4:4:classic', 1)
             save.assert_not_called()
             self.assertEqual(list(output.iterdir()), [])
 
@@ -266,7 +266,8 @@ class NativeTableDatasetTests(unittest.TestCase):
                     if (r, c) == (4, 4):
                         self.assertEqual(table.value_of(empty_state(r, c)), 1 if k == 3 else 0)
                     expected = []
-                    rng = random.Random(4)
+                    # The builder's own seed for this board's shard 1.
+                    rng = random.Random(f"{r}x{c}c{k}{'chaos' if chaos else 'classic'}-1")
                     while len(expected) < 8:
                         state, value = table.sample_state(rng)
                         if not state_is_validation(state, k, chaos):
@@ -274,7 +275,7 @@ class NativeTableDatasetTests(unittest.TestCase):
                             q = {ACTION_INDEX[e.action]: table.edge_value_for_mover(e) + 1 for e in edges}
                             expected.append((state, value, q))
                 with redirect_stdout(io.StringIO()):
-                    build(Path(temp), 8, f'{source}:{r}:{c}:{k}:{"chaos" if chaos else "classic"}', 4, 1)
+                    build(Path(temp), 8, f'{source}:{r}:{c}:{k}:{"chaos" if chaos else "classic"}', 1)
                 saved = torch.load(next(Path(temp).glob('*.pt')), weights_only=True)
                 for i, (state, value, q) in enumerate(expected):
                     self.assertTrue(torch.equal(saved['planes'][i],

@@ -1,16 +1,15 @@
-"""Exercise real driver control flow, lineage restoration and both mirror modes."""
+"""Exercise real driver control flow and lineage restoration."""
 from pathlib import Path
 import tempfile
 import types
 import unittest
-from unittest.mock import Mock
 
 from .checkpoint_lineage import lineage_record
 from .test_support import scripted_driver
 
 
 class DriverTests(unittest.TestCase):
-    def run_driver(self, mirror, *, broken_history=False, exact=None, extra_env=None, until=None):
+    def run_driver(self, *, broken_history=False, exact=None, extra_env=None, until=None):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / 'new-root'
             names = [f'big{n}-abcdef.pt' for n in range(13)]
@@ -58,19 +57,13 @@ class DriverTests(unittest.TestCase):
                     if len(publications) == 6 and until is None:
                         (root / 'modal-loop.stop').write_text('stop')
 
-            def forbidden(*args):
-                raise AssertionError('mirroring is disabled')
-
-            fetch = Mock(side_effect=(lambda name: (root / name, 1000)) if mirror else forbidden)
-            model_mirror = Mock(side_effect=(lambda name: root / name) if mirror else forbidden)
             state = scripted_driver(
                 root, argv=argv, script={'learner': learner, 'actor': actor}, listing=listing,
                 lineage=(lambda path: ConnectionError('network unavailable')) if broken_history else records,
                 real_history=True, max_ticks=200,
-                env=dict(extra_env or {}, C4_MIRROR=None if mirror is None else '1' if mirror else '0'),
-                overrides=dict(log=log, fetch_shard=fetch, mirror_model=model_mirror))
+                env=extra_env,
+                overrides=dict(log=log))
             self.assertIsNone(state.error)
-            self.assertEqual(state.module['MIRROR'], bool(mirror))
             self.assertEqual(len(publications), last - 6)
             learners = state.calls['learner']
             self.assertEqual([call.args[0] for call in learners], list(range(7, last + 1)))
@@ -102,40 +95,24 @@ class DriverTests(unittest.TestCase):
                 self.assertTrue(any(f'generation {until} published: training done' in s for s in logs))
             self.assertEqual([call.args[0] for call in state.volume.listdir.call_args_list],
                              [f'models/{names[6]}', exact or 'datasets-v3', 'replay-gpu'])
-            if mirror:
-                self.assertEqual(model_mirror.call_count, last - 6)
-                self.assertGreater(fetch.call_count, 0)
-            else:
-                fetch.assert_not_called()
-                model_mirror.assert_not_called()
-                self.assertFalse(state.module['REPLAY'].exists())
-                self.assertFalse(state.module['MODELS'].exists())
-                self.assertFalse((root / 'current-model.txt').exists())
-                self.assertTrue(any('Volume replay-gpu/' in s for s in logs))
+            self.assertTrue(any('Volume replay-gpu/' in s for s in logs))
 
-    def test_mirror_opt_in(self):
-        self.run_driver(True)
-
-    def test_explicit_mirror_off(self):
-        self.run_driver(False)
-
-    def test_default_mirror_off(self):
-        self.run_driver(None)
+    def test_six_generations_and_their_arenas(self):
+        self.run_driver()
 
     def test_history_outage_fails_closed_and_training_continues(self):
-        self.run_driver(False, broken_history=True)
+        self.run_driver(broken_history=True)
 
     def test_until_gen_stops_after_that_generation_and_its_arena(self):
-        self.run_driver(False, until=10)
+        self.run_driver(until=10)
 
     def test_exact_corpus_reaches_every_learner(self):
-        self.run_driver(False, exact='exact/v4')
+        self.run_driver(exact='exact/v4')
 
     def test_local_holdouts_and_gzip_level_reach_the_containers(self):
         # A container does not inherit the driver's environment; these used to
         # be read only inside it, where they always took their defaults.
-        self.run_driver(False, extra_env={'DISTILL_HOLDOUT_CONFIGS': '4x4c3classic',
-                                          'C4_REPLAY_GZIP_LEVEL': '6'})
+        self.run_driver(extra_env={'DISTILL_HOLDOUT_CONFIGS': '4x4c3classic', 'C4_REPLAY_GZIP_LEVEL': '6'})
 
     def test_bad_local_settings_fail_before_any_spawn(self):
         for name, value in (('C4_REPLAY_GZIP_LEVEL', '10'), ('DISTILL_HOLDOUT_CONFIGS', 'all'),

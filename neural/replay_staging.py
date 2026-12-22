@@ -16,13 +16,14 @@ def validate_window(window):
         raise ValueError("replay_window must be a nonnegative integer")
 
 
-def stage_replay(source, destination, window, holdout_shapes=()):
+def stage_replay(source, destination, window, holdout_shapes=(), tested=()):
     """Stage whole archives, but count only rows the training loader can use.
 
     The destination must be private to this invocation. Callers own its cleanup.
     Original mtimes and lexical ties match load_shards(), which applies the same
     filter and cap when consuming the staged files (it samples the rows of the
-    last shard; only their count matters here). Excluded shards never stop the
+    last shard; only their count matters here), with the same `tested` boards
+    (distill.tested_boards). Excluded shards never stop the
     scan before older eligible data can fill the window.
     """
     validate_window(window)
@@ -45,7 +46,7 @@ def stage_replay(source, destination, window, holdout_shapes=()):
                 if payload.get("source") != "selfplay":
                     raise ValueError("Replay archive does not contain a self-play shard")
                 eligible = sum(len(chunk["planes"]) for chunk in filtered_chunks(
-                    payload, holdout_shapes, limit=window - stats["positions"]))
+                    payload, holdout_shapes, limit=window - stats["positions"], tested=tested))
             finally:
                 del payload  # release the mmap before removing an excluded shard
             if not eligible:

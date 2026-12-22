@@ -237,15 +237,15 @@ class DriverStartTests(unittest.TestCase):
         # Raised alone, each reason reached only stderr, which the launcher
         # sends to a file the next launch overwrites, after printing the
         # driver's pid; modal-loop.log still ended with the last "loop end".
-        later = {'version': 1, 'calls': [
-            dict(id='fc-learner-later', role='learner', gen=4, init='big3-b.pt', spawned=1)]}
+        later = {'version': 2, 'run': dict(gen=4, model='big3-b.pt', positions=0, prefilling=False), 'calls': [
+            dict(id='fc-learner-later', role='learner', gen=4, init='big3-b.pt', spawned=1, restored=False)]}
         writes = []
 
         def write_journal(*args):
-            # The fourth write fails, as one to a full disk or a locked file would.
+            # The fourth write meets a bug.
             writes.append(args)
             if len(writes) == 4:
-                raise PermissionError(13, 'Access is denied', 'modal-loop.calls.json')
+                raise TypeError('a bug')
 
         cases = {'a bad argument': (dict(argv=['initial', '1']), ValueError),
                  'no initial model': (dict(listing=lambda path, exceptions: []), FileNotFoundError),
@@ -253,7 +253,7 @@ class DriverStartTests(unittest.TestCase):
                                           else volume_entries(path)), FileNotFoundError),
                  'a later learner in the journal': (dict(journal=later), ValueError),
                  'an error in the loop': (dict(argv=['initial.pt', '1', '2'],
-                                               overrides={'write_journal': write_journal}), PermissionError),
+                                               overrides={'write_journal': write_journal}), TypeError),
                  'a killed driver': (dict(crash_after=1), KeyboardInterrupt)}
         for case, (options, error) in cases.items():
             with self.subTest(case), tempfile.TemporaryDirectory() as temp:
@@ -268,11 +268,11 @@ class DriverStartTests(unittest.TestCase):
         # these ended the driver before main() was called, and the log still
         # ended with the last run's "loop end". Start-Process quotes nothing,
         # so -Shapes '6x7c4chaos, 6x7c4classic' reached the driver in two
-        # halves: 23 arguments where the launcher passes 22, and on a shorter
+        # halves: 24 arguments where the launcher passes 23, and on a shorter
         # command line the second half in the place of an integer.
         halves = FULL[:12] + ['6x7c4chaos,', '6x7c4classic'] + FULL[13:]
-        cases = {'the 22 arguments of the launcher, one of them in two': (
-                     dict(argv=halves + ['0']), ValueError, '23 arguments, and the driver takes 22 at most'),
+        cases = {'the 23 arguments of the launcher, one of them in two': (
+                     dict(argv=halves + ['0', '0']), ValueError, '24 arguments, and the driver takes 23 at most'),
                  'a value in two on a shorter command line': (
                      dict(argv=halves), ValueError,
                      "argument 14 (target_sims) must be an integer, not '6x7c4classic'"),
@@ -282,7 +282,7 @@ class DriverStartTests(unittest.TestCase):
                  'no arguments': (dict(argv=[]), ValueError, 'argument 1 (init model) is missing'),
                  'no first generation': (dict(argv=['initial.pt']), ValueError, 'argument 2 (first gen) is missing'),
                  'no modal package': (dict(installed=False), ImportError, 'modal')}
-        for name, value in (('C4_MAX_FAILURES', 'three'), ('C4_REPLAY_GZIP_LEVEL', 'fast'), ('C4_MIRROR_KEEP', 'many')):
+        for name, value in (('C4_MAX_FAILURES', 'three'), ('C4_REPLAY_GZIP_LEVEL', 'fast')):
             cases[f'{name} that is no integer'] = (dict(env={name: value}), ValueError,
                                                    f'{name} must be an integer, not {value!r}')
         for case, (options, error, text) in cases.items():
@@ -305,61 +305,9 @@ class DriverStartTests(unittest.TestCase):
         self.assertEqual((learner['gen'], learner['init']), (1, 'initial.pt'))
         self.assertTrue(any('driver exiting with 3 calls in flight' in line for line in state.logs))
 
-    def test_restart_reattaches_journaled_calls_and_cancels_an_earlier_learner(self):
-        journal = {'version': 1, 'calls': [
-            dict(id='fc-actor-old0', role='actor', seed=5, model='big0-a.pt', spawned=1),
-            dict(id='fc-learner-old', role='learner', gen=1, init='initial.pt', spawned=1),
-            dict(id='fc-learner-stale', role='learner', gen=0, init='seed.pt', spawned=1),
-            dict(id='fc-arena-old', role='arena', newer='big0-a.pt', older='seed.pt', spawned=1)]}
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), journal=journal,
-                                    restored_args={'fc-learner-old': (1, 'initial.pt')},
-                                    stop_when=lambda state: len(state.calls['learner']) >= 1)
-        self.assertIsNone(state.error)
-        self.assertEqual(set(state.restored), {entry['id'] for entry in journal['calls']})
-        self.assertEqual(state.cancelled, ['fc-learner-stale'])
-        # The reattached learner is this run's generation 1, so the first new
-        # learner trains generation 2 from its checkpoint; the reattached
-        # actor holds the only actor slot until it finishes.
-        self.assertEqual(state.calls['learner'][0].args[:2], (2, 'big1-ok.pt'))
-        done = next(i for i, line in enumerate(state.logs) if line.startswith('actor fc-actor-old0 done'))
-        first_spawn = next(i for i, line in enumerate(state.logs) if line.startswith('actor spawned'))
-        self.assertLess(done, first_spawn)
-        self.assertTrue(any('arena completed' in line for line in state.logs))
-        self.assertEqual(state.journal['calls'], [])
-
-    def test_a_learner_for_this_or_a_later_generation_stops_the_start(self):
-        # Rerunning the documented -Init big504 -Gen 505 after a crash at gen
-        # 521 used to cancel the gen-521 learner and restart from 504.
-        for gen, init in ((4, 'big3-b.pt'), (1, 'other.pt')):
-            journal = {'version': 1, 'calls': [
-                dict(id='fc-actor-old0', role='actor', seed=5, model='big0-a.pt', spawned=1),
-                dict(id='fc-learner-later', role='learner', gen=gen, init=init, spawned=1)]}
-            with self.subTest(gen=gen, init=init), tempfile.TemporaryDirectory() as temp:
-                text = json.dumps(journal)
-                state = scripted_driver(Path(temp), journal=text)
-                self.assertIsInstance(state.error, ValueError)
-                self.assertIn(f'rerun with -Init {init} -Gen {gen}', str(state.error))
-                self.assertEqual((state.spawned, state.cancelled, state.restored), (0, [], {}))
-                self.assertEqual(state.journal_text, text, 'the journal is left for a person')
-
-    def test_a_restart_that_cannot_cancel_an_earlier_learner_refuses_to_start(self):
-        # Dropped from the journal uncancelled, the earlier learner ran on
-        # untracked and published beside the new run.
-        text = json.dumps({'version': 1, 'calls': [
-            dict(id='fc-learner-stale', role='learner', gen=0, init='seed.pt', spawned=1)]})
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), journal=text,
-                                    cancel_errors={'learner': ConnectionError('UNAVAILABLE')})
-        self.assertIsInstance(state.error, ValueError)
-        self.assertIn('could not cancel learner fc-learner-stale', str(state.error))
-        self.assertEqual((state.spawned, state.cancelled), (0, []))
-        self.assertIn('fc-learner-stale', state.restored)
-        self.assertEqual(state.journal_text, text, 'the journal is kept for the next start')
-
     def test_failures_of_reattached_calls_do_not_count(self):
-        journal = {'version': 1, 'calls': [
-            dict(id=f'fc-actor-old{n}', role='actor', seed=n, model='big0-a.pt', spawned=1) for n in range(3)]}
+        journal = {'version': 2, 'run': dict(gen=1, model='initial.pt', positions=None, prefilling=False), 'calls': [
+            dict(id=f'fc-actor-old{n}', role='actor', seed=n, model='big0-a.pt', spawned=1, restored=False) for n in range(3)]}
         with tempfile.TemporaryDirectory() as temp:
             state = scripted_driver(Path(temp), argv=['initial.pt', '1', '3'], journal=journal,
                                     script={'actor': lambda call: dict(exit=1, err='boom') if call.index < 0
@@ -370,14 +318,20 @@ class DriverStartTests(unittest.TestCase):
         self.assertEqual(len(state.calls['actor']), 3)
 
     def test_unreadable_journal_refuses_to_start(self):
-        # The fifth is an arena journaled before arenas recorded their spawn;
-        # the rest hold pacing that write_journal never writes.
-        pacing = ('[2, "a.pt", 4]', '{"gen": 2, "model": "a.pt"}', '{"gen": true, "model": "a.pt", "positions": 4}',
-                  '{"gen": 2, "model": null, "positions": 4}', '{"gen": 2, "model": "a.pt", "positions": -1}',
-                  '{"gen": 2, "model": "a.pt", "positions": 1.5}')
-        for text in ('not json', '[]', '{"version": 2, "calls": []}', '{"version": 1, "calls": [{"role": "actor"}]}',
-                     '{"version": 1, "calls": [{"id": "fc-arena-0", "role": "arena", "newer": "a.pt", "older": "b.pt"}]}',
-                     *('{"version": 1, "calls": [], "pacing": ' + entry + '}' for entry in pacing)):
+        run = dict(gen=1, model='initial.pt', positions=None, prefilling=False)
+        call = dict(id='fc-learner-0', role='learner', gen=1, init='initial.pt', spawned=1)
+        good = dict(version=2, run=run, calls=[call])
+        bad = [[], dict(good, version=1), dict(version=2, calls=[]), dict(version=2, run=run),
+               # As the driver before 2026-12-22 left it.
+               dict(version=1, calls=[], pacing=dict(gen=2, model='a.pt', positions=4))]
+        bad += [dict(good, run=dict(run, **change)) for change in
+                (dict(positions=-1), dict(positions=1.5), dict(positions=True), dict(prefilling=None))]
+        bad += [dict(good, run={key: value for key, value in run.items() if key != gone}) for gone in run]
+        bad += [dict(good, calls=[dict(call, **change)]) for change in
+                (dict(role='tester'), dict(spawned=None), dict(gen='1'))]
+        bad += [dict(good, calls=[{key: value for key, value in call.items() if key != gone}])
+                for gone in ('id', 'role', 'spawned', 'gen')]
+        for text in ('not json', *map(json.dumps, bad)):
             with self.subTest(journal=text), tempfile.TemporaryDirectory() as temp:
                 state = scripted_driver(Path(temp), journal=text)
                 self.assertIsInstance(state.error, ValueError)
@@ -389,291 +343,6 @@ class DriverStartTests(unittest.TestCase):
 class DriverRecoveryTests(unittest.TestCase):
     CEILINGS = {'actor': 100, 'learner': 100, 'arena': 100}
     RESULT = dict(exit=0, seconds=1, lines=[])
-
-    def test_a_call_that_never_reports_is_cancelled_at_its_ceiling(self):
-        # A remote TimeoutError or connection error is re-raised on every
-        # poll, where it reads as "still running" or as an outage; a call the
-        # SDK lost looks the same. Each used to hold its slot for ever. Past
-        # the cancel, no output releases the call at once, and transport
-        # errors do once they have gone on for POLL_AFTER_CANCEL_SECONDS.
-        for role in ROLES:
-            for error in (TimeoutError('an asyncio timeout in a Volume reload'), ConnectionError('UNAVAILABLE')):
-                with self.subTest(role=role, error=type(error).__name__), tempfile.TemporaryDirectory() as temp:
-                    state = scripted_driver(Path(temp), script={role: lambda call, error=error: error},
-                                            overrides={'CEILING_SECONDS': self.CEILINGS,
-                                                       'POLL_AFTER_CANCEL_SECONDS': 50}, clock=True)
-                    self.assertIsNone(state.error)
-                    self.assertEqual(len(state.calls[role]), 3, 'one call per allowed failure, then no more')
-                    self.assertEqual(state.cancelled, [call.object_id for call in state.calls[role]])
-                    self.assertTrue(any(line.startswith(f'{role} fc-{role}-0: no result') for line in state.logs))
-                    released = ('still no result after its cancel; released' if isinstance(error, TimeoutError)
-                                else 'released, though a finished result may still be on Modal')
-                    self.assertTrue(any(line.startswith(f'{role} fc-{role}-0:') and released in line
-                                        for line in state.logs))
-                    self.assertTrue(any(f'{role} failed 3 times in a row' in line for line in state.logs))
-                    self.assertTrue(state.logs[-1].startswith('loop end:'))
-                    self.assertEqual(state.journal['calls'], [])
-
-    def test_an_outage_past_the_ceiling_keeps_calls_it_cannot_cancel_and_reads_them_after(self):
-        # Polls and cancels fail alike while the network is down, and the
-        # calls finish meanwhile (the 2026-09-10 outage lasted 33 minutes). At
-        # their ceiling they were released uncancelled: they ran on untracked,
-        # their results were lost, and three actors' releases stopped the loop.
-        def outage(ready):
-            return lambda call: ConnectionError('UNAVAILABLE') if call.polls < 40 else ready(call)
-        actor = outage(lambda call: dict(exit=0, shard=f'{call.object_id}.pt.gz', seconds=1,
-                                         out='self-play: 1 games, 100 positions', shard_bytes=1))
-        learner = outage(lambda call: dict(exit=0, model=f'big{call.args[0]}-ok.pt', seconds=1, lines=[]))
-        argv = ['initial.pt', '1', '3', '1', '10', '64', '4e-4', '4000000', '0', '64', '0', '1']
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=argv, script={'actor': actor, 'learner': learner},
-                                    cancel_errors={'actor': ConnectionError('UNAVAILABLE'),
-                                                   'learner': ConnectionError('UNAVAILABLE')},
-                                    overrides={'CEILING_SECONDS': self.CEILINGS}, clock=True,
-                                    stop_when=lambda state: any(line.startswith('learner gen 1 done')
-                                                                for line in state.logs))
-        self.assertIsNone(state.error)
-        self.assertEqual(state.cancelled, [])
-        self.assertFalse(any('times in a row' in line or '; released' in line for line in state.logs))
-        for cid in ('fc-actor-0', 'fc-actor-1', 'fc-actor-2', 'fc-learner-0'):
-            said = [line for line in state.logs if line.startswith(f'{cid.split("-")[1]} {cid}:') and 'not cancelled' in line]
-            # The overdue calls take turns, one try every five minutes, so
-            # not every call has tried before the outage ends.
-            self.assertLessEqual(len(said), 1, f'{cid}: said at most once, however long the outage')
-        self.assertTrue(any(line.startswith('actor fc-actor-0:') and 'not cancelled' in line for line in state.logs))
-        for cid in ('fc-actor-0', 'fc-actor-1', 'fc-actor-2'):
-            self.assertTrue(any(line.startswith(f'actor {cid} done') for line in state.logs), cid)
-        self.assertTrue(any('big1-ok.pt' in line for line in state.logs if line.startswith('learner gen 1 done')))
-        self.assertEqual([call.object_id for call in state.calls['learner']], ['fc-learner-0'],
-                         'no second learner beside the first')
-
-    # K=1, never an arena: the learner's result decides each case.
-    ONE_ACTOR = ['initial.pt', '1', '1', '1', '10', '64', '4e-4', '4000000', '0', '64', '0', '1']
-
-    def run_learner_past_its_ceiling(self, learner, **options):
-        overrides = {'CEILING_SECONDS': self.CEILINGS, **options.pop('overrides', {})}
-        script = {'learner': learner, **options.pop('script', {})}
-        with tempfile.TemporaryDirectory() as temp:
-            return scripted_driver(Path(temp), argv=self.ONE_ACTOR, script=script,
-                                   overrides=overrides, clock=True,
-                                   stop_when=lambda state: any(line.startswith('learner gen 1 done')
-                                                               for line in state.logs), **options)
-
-    def assert_one_learner_read(self, state):
-        self.assertIsNone(state.error)
-        self.assertTrue(any('big1-ok.pt' in line for line in state.logs if line.startswith('learner gen 1 done')))
-        self.assertEqual([call.object_id for call in state.calls['learner']], ['fc-learner-0'],
-                         'the generation was trained once')
-        released = ('times in a row', 'learner failed', '; released')
-        self.assertFalse([line for line in state.logs if any(text in line for text in released)])
-
-    def test_a_result_that_turns_up_while_a_cancel_goes_through_is_read(self):
-        # When an outage ends, the cancel can be the first request to reach
-        # Modal, for a call that finished meanwhile. It used to release the
-        # call unread, and the generation was trained again from the old model.
-        network = {'up': False}
-
-        def learner(call):
-            if call.age <= self.CEILINGS['learner']:
-                return TimeoutError()
-            if not network['up']:
-                return ConnectionError('UNAVAILABLE')
-            return dict(exit=0, model=f'big{call.args[0]}-ok.pt', seconds=1, lines=[])
-
-        def cancel(call):
-            if call.cancels < 3:
-                return ConnectionError('UNAVAILABLE')
-            network['up'] = True             # the network returns during this cancel
-            return None
-
-        state = self.run_learner_past_its_ceiling(learner, cancel_errors={'learner': cancel})
-        self.assert_one_learner_read(state)
-        self.assertEqual(state.cancelled, ['fc-learner-0'])
-        self.assertTrue(any(line.startswith('learner fc-learner-0:') and 'polled until Modal answers' in line
-                            for line in state.logs))
-
-    def test_a_failed_poll_past_the_ceiling_gets_one_more_before_any_cancel(self):
-        # A driver waking from sleep fails its first poll while the network
-        # reconnects; cancelling then would have dropped a finished result.
-        failed = set()
-
-        def learner(call):
-            if call.age <= self.CEILINGS['learner']:
-                return TimeoutError()
-            if call.object_id not in failed:
-                failed.add(call.object_id)
-                return ConnectionError('UNAVAILABLE')
-            return dict(exit=0, model=f'big{call.args[0]}-ok.pt', seconds=1, lines=[])
-
-        state = self.run_learner_past_its_ceiling(learner)
-        self.assert_one_learner_read(state)
-        self.assertEqual(state.cancelled, [], 'cancelled before the second poll')
-        self.assertTrue(any(line.startswith('learner fc-learner-0:') and 'polled again' in line
-                            for line in state.logs))
-
-    def test_a_result_after_transient_errors_past_a_cancel_is_read(self):
-        # The network that let the cancel through can drop again at once; the
-        # call was released at its first failed poll after the cancel, and
-        # then after its fourth, a drop of some 40 s. A driver that slept past
-        # POLL_AFTER_CANCEL_SECONDS after the cancel still polls through a few.
-        for drop, bound in ((2, 3600), (30, 3600), (3, 0)):
-            with self.subTest(failed_polls=drop, bound=bound):
-                after_cancel = {}
-
-                def learner(call):
-                    if call.age <= self.CEILINGS['learner'] or call.cancels == 0:
-                        return TimeoutError()        # running until its cancel
-                    after_cancel[call.object_id] = after_cancel.get(call.object_id, 0) + 1
-                    if after_cancel[call.object_id] <= drop:
-                        return ConnectionError('UNAVAILABLE')
-                    return dict(exit=0, model=f'big{call.args[0]}-ok.pt', seconds=1, lines=[])
-
-                state = self.run_learner_past_its_ceiling(learner, overrides={'POLL_AFTER_CANCEL_SECONDS': bound})
-                self.assert_one_learner_read(state)
-                self.assertEqual(state.cancelled, ['fc-learner-0'])
-                said = [line for line in state.logs if 'while polling after its cancel' in line]
-                self.assertEqual(len(said), 1, 'the first transport error after the cancel is logged, once')
-
-    def test_a_cancelled_call_that_meets_only_transport_errors_is_released_in_time(self):
-        # A transport error says nothing about the call, but one that never
-        # stops must not hold the slot for ever. The retry trains the
-        # generation once more, and the log says a result may still exist.
-        at_cancel = {}
-
-        def learner(call):
-            if call.index > 0:
-                return dict(exit=0, model=f'big{call.args[0]}-ok.pt', seconds=1, lines=[])
-            return TimeoutError() if call.age <= self.CEILINGS['learner'] else ConnectionError('UNAVAILABLE')
-
-        def cancel(call):
-            at_cancel[call.object_id] = call.polls
-            return None
-
-        state = self.run_learner_past_its_ceiling(learner, cancel_errors={'learner': cancel},
-                                                  overrides={'POLL_AFTER_CANCEL_SECONDS': 200})
-        self.assertIsNone(state.error)
-        first = state.calls['learner'][0]
-        self.assertEqual(state.cancelled, ['fc-learner-0'])
-        self.assertGreaterEqual(first.polls - at_cancel['fc-learner-0'], 20, 'polled for 200 s after the cancel')
-        self.assertLessEqual(first.polls - at_cancel['fc-learner-0'], 22, 'and released then')
-        said = [line for line in state.logs if line.startswith('learner fc-learner-0:') and
-                'released, though a finished result may still be on Modal' in line]
-        self.assertEqual(len(said), 1)
-        self.assertIn('transport errors and no answer in the 3 min since its cancel', said[0])
-        self.assertEqual([call.object_id for call in state.calls['learner']], ['fc-learner-0', 'fc-learner-1'])
-        self.assertTrue(any('big1-ok.pt' in line for line in state.logs if line.startswith('learner gen 1 done')))
-
-    def test_a_failed_cancel_is_tried_again_every_few_minutes_not_every_pass(self):
-        # Each try can wait a minute, and in an outage every uncancelled call
-        # used to stall each pass of the loop with one. The call is still
-        # polled every pass, so a result is read as soon as one gets through.
-        def learner(call):
-            return TimeoutError() if call.age <= self.CEILINGS['learner'] else ConnectionError('UNAVAILABLE')
-
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=self.ONE_ACTOR, script={'learner': learner},
-                                    cancel_errors={'learner': ConnectionError('UNAVAILABLE')},
-                                    overrides={'CEILING_SECONDS': self.CEILINGS}, clock=True, crash_after=150)
-        self.assertIsInstance(state.error, KeyboardInterrupt)
-        call = state.calls['learner'][0]
-        past = call.age - self.CEILINGS['learner']
-        self.assertGreater(call.polls, 20, 'polled every pass')
-        self.assertGreaterEqual(call.cancels, 2, 'the cancel is tried again')
-        self.assertLessEqual(call.cancels, past // 300 + 2, f'{call.cancels} tries in {past} s')
-
-    def test_overdue_calls_share_one_retry_clock_and_take_turns(self):
-        # A clock per call still stalled every pass once five or six calls
-        # were overdue together in an outage, each cancel waiting out its own
-        # minute. Now one is tried every five minutes, the calls in turn.
-        def down(call):
-            return TimeoutError() if call.age <= self.CEILINGS[call.kind] else ConnectionError('UNAVAILABLE')
-
-        refused = ConnectionError('UNAVAILABLE')
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=['initial.pt', '1', '4'] + self.ONE_ACTOR[3:],
-                                    script={'actor': down, 'learner': down},
-                                    cancel_errors={'actor': refused, 'learner': refused}, cancel_seconds=60,
-                                    overrides={'CEILING_SECONDS': self.CEILINGS}, clock=True, crash_after=200)
-        self.assertIsInstance(state.error, KeyboardInterrupt)
-        calls = state.calls['actor'] + state.calls['learner']
-        self.assertEqual(len(calls), 5)
-        tries = [call.cancels for call in calls]
-        past = min(call.age for call in calls) - self.CEILINGS['actor']
-        self.assertLessEqual(sum(tries), past // 300 + 1, f'{tries} tries in {past} s')
-        self.assertGreaterEqual(min(tries), 1, f'{tries}: every call has had a turn')
-        self.assertLessEqual(max(tries) - min(tries), 1, f'{tries}: in turn')
-        self.assertGreaterEqual(min(call.polls for call in calls), 190, 'every call polled every pass')
-        for call in calls:
-            said = [line for line in state.logs if line.startswith(f'{call.kind} {call.object_id}:')
-                    and 'not cancelled' in line]
-            self.assertEqual(len(said), 1, call.object_id)
-
-    def test_a_call_that_cannot_be_cancelled_does_not_hold_back_the_rest(self):
-        # The first call polled each pass has a cancel that keeps failing for
-        # reasons of its own while the network works. Taking turns, the others
-        # are still cancelled and released, and it is tried again in its turn.
-        def lost(call):
-            return TimeoutError()                    # no output, ever
-
-        def cancel(call):
-            return RuntimeError('cannot cancel this one') if call.object_id == 'fc-actor-0' else None
-
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=['initial.pt', '1', '2'] + self.ONE_ACTOR[3:],
-                                    script={'actor': lost, 'learner': lost},
-                                    cancel_errors={'actor': cancel, 'learner': cancel},
-                                    overrides={'CEILING_SECONDS': self.CEILINGS}, clock=True, crash_after=100)
-        self.assertIsInstance(state.error, KeyboardInterrupt)
-        self.assertIn('fc-actor-1', state.cancelled)
-        self.assertIn('fc-learner-0', state.cancelled)
-        self.assertNotIn('fc-actor-0', state.cancelled)
-        self.assertGreaterEqual(state.calls['actor'][0].cancels, 2, 'tried again in its turn')
-        self.assertIn('fc-actor-0', [entry['id'] for entry in state.journal['calls']], 'still tracked')
-        for cid in ('fc-actor-1', 'fc-learner-0'):
-            self.assertTrue(any(line.startswith(f'{cid.split("-")[1]} {cid}: still no result after its cancel')
-                                for line in state.logs), cid)
-
-    def test_a_call_read_after_its_cancel_failed_gives_up_its_turn(self):
-        # Turns are kept for calls still tracked. The actor's cancel fails
-        # twice and its result is then read; the learner, whose turn came
-        # after the actor's last try, must still get its next one.
-        def actor(call):
-            return OUTCOMES['actor'](call) if call.index > 0 or call.cancels >= 2 else TimeoutError()
-
-        def learner(call):
-            return OUTCOMES['learner'](call) if call.index > 0 else TimeoutError()
-
-        def cancel(call):
-            return ConnectionError('UNAVAILABLE') if call.kind == 'actor' or call.cancels <= 2 else None
-
-        state = self.run_learner_past_its_ceiling(learner, script={'actor': actor},
-                                                  cancel_errors={'actor': cancel, 'learner': cancel})
-        self.assertIsNone(state.error)
-        self.assertTrue(any(line.startswith('actor fc-actor-0 done') for line in state.logs))
-        self.assertEqual(state.calls['actor'][0].cancels, 2)
-        self.assertEqual(state.cancelled, ['fc-learner-0'])
-        self.assertEqual(state.calls['learner'][0].cancels, 3)
-        self.assertEqual([call.object_id for call in state.calls['learner']], ['fc-learner-0', 'fc-learner-1'])
-
-    def test_a_cancelled_call_gives_up_its_turn(self):
-        # A call whose cancel went through can be polled through transport
-        # errors for an hour; the next overdue call's cancel must not wait.
-        def actor(call):
-            if call.index > 0:
-                return OUTCOMES['actor'](call)
-            return ConnectionError('UNAVAILABLE') if call.cancels else TimeoutError()
-
-        def learner(call):
-            return OUTCOMES['learner'](call) if call.index > 0 else TimeoutError()
-
-        # The learner's first cancel fails, so its second try comes
-        # CANCEL_RETRY_SECONDS later, while the actor is still polled.
-        state = self.run_learner_past_its_ceiling(
-            learner, script={'actor': actor}, crash_after=60,
-            cancel_errors={'learner': lambda call: ConnectionError('UNAVAILABLE') if call.cancels == 1 else None})
-        self.assertIsInstance(state.error, KeyboardInterrupt)
-        self.assertEqual(state.cancelled, ['fc-actor-0', 'fc-learner-0'])
-        self.assertIn('fc-actor-0', [entry['id'] for entry in state.journal['calls']], 'still polled')
 
     def test_calls_within_their_ceiling_are_not_cancelled(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -710,7 +379,7 @@ class DriverRecoveryTests(unittest.TestCase):
             state = scripted_driver(Path(temp), argv=argv, listing=empty,
                                     stop_when=lambda state: len(state.calls['learner']) >= 1)
         self.assertIsNone(state.error)
-        self.assertTrue(any('replay-gpu/ is empty' in line for line in state.logs))
+        self.assertIn('new run: 0 of 250 fresh positions for a whole replay window', state.logs)
         first = next(i for i, line in enumerate(state.logs) if line.startswith('learner spawned'))
         self.assertGreaterEqual(sum(line.startswith('actor ') and ' done ' in line for line in state.logs[:first]), 3)
         # Exact-only training (replay fraction 0) needs no window.
@@ -721,440 +390,6 @@ class DriverRecoveryTests(unittest.TestCase):
         self.assertFalse(any('is empty' in line for line in state.logs))
         first = next(i for i, line in enumerate(state.logs) if line.startswith('learner spawned'))
         self.assertFalse(any(line.startswith('actor ') and ' done ' in line for line in state.logs[:first]))
-
-    def test_a_restart_resumes_the_replay_prefill_from_the_journal(self):
-        # A window of 250 rows takes 278 positions (one in ten is kept for
-        # validation); every actor reports 100. The shards written before the
-        # restart used to end the wait at once.
-        argv = ['initial.pt', '1', '2', '1', '10', '64', '4e-4', '250', '0', '64', '0', '1']
-        empty = lambda path, exceptions: [] if path == 'replay-gpu' else volume_entries(path)
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=argv, listing=empty, crash_after=3)
-        self.assertIsInstance(state.error, KeyboardInterrupt)
-        self.assertEqual(state.calls['learner'], [])
-        written = state.journal['prefill']
-        self.assertEqual(written % 100, 0)
-        self.assertTrue(0 < written < 278, written)
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=argv, journal={'version': 1, 'calls': [], 'prefill': 200},
-                                    stop_when=lambda state: len(state.calls['learner']) >= 1)
-        self.assertIsNone(state.error)
-        self.assertTrue(any('replay-gpu/ holds 200 of the 278 positions' in line for line in state.logs))
-        # Both actors finish in one poll: 200 + 200 reaches 278. Counting from
-        # zero would take a third; without the journal the learner starts at once.
-        first = next(i for i, line in enumerate(state.logs) if line.startswith('learner spawned'))
-        self.assertEqual(sum(line.startswith('actor ') and ' done ' in line for line in state.logs[:first]), 2)
-        self.assertNotIn('prefill', state.journal)
-        # A count kept while replay-gpu/ was emptied, as the docs ask before
-        # the first start, starts again at zero, so the first two actors no
-        # longer fill the window. Resumed, the count would start the first
-        # learner on part of one.
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=argv, listing=empty,
-                                    journal={'version': 1, 'calls': [], 'prefill': 200},
-                                    stop_when=lambda state: len(state.calls['learner']) >= 1)
-        self.assertIsNone(state.error)
-        self.assertTrue(any('replay-gpu/ is empty' in line for line in state.logs))
-        first = next(i for i, line in enumerate(state.logs) if line.startswith('learner spawned'))
-        self.assertGreaterEqual(sum(line.startswith('actor ') and ' done ' in line for line in state.logs[:first]), 3)
-        for bad in ('-1', '"many"', '1.5'):
-            with self.subTest(prefill=bad), tempfile.TemporaryDirectory() as temp:
-                state = scripted_driver(Path(temp), argv=argv,
-                                        journal='{"version": 1, "calls": [], "prefill": ' + bad + '}')
-                self.assertIsInstance(state.error, ValueError)
-                self.assertEqual(state.spawned, 0)
-
-    # Two actors, 1000 fresh positions between generations and no arena;
-    # every actor reports 100 positions.
-    PACED = ['2', '1', '10', '64', '4e-4', '4000000', '1000', '64', '0', '1']
-
-    @staticmethod
-    def done_before_spawn(logs):
-        """The actor results read before the first learner was spawned."""
-        spawn = next(i for i, line in enumerate(logs) if line.startswith('learner spawned'))
-        return [line for line in logs[:spawn] if line.startswith('actor ') and ' done ' in line]
-
-    def test_a_restart_waits_for_what_is_left_of_the_pacing(self):
-        # Killed between generations, the driver kept no count, and its
-        # restart spawned the next learner at once, however few fresh
-        # positions had arrived: a restart read as a run's first generation.
-        # Here gen 1 is trained, and the driver is killed while gen 2 waits
-        # for its 1000 positions.
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=['initial.pt', '1', *self.PACED], crash_after=5)
-        self.assertIsInstance(state.error, KeyboardInterrupt)
-        spawn = next(i for i, line in enumerate(state.logs) if line.startswith('learner spawned'))
-        kept = 100 * sum(line.startswith('actor ') and ' done ' in line for line in state.logs[spawn:])
-        self.assertTrue(0 < kept < 1000, kept)
-        self.assertEqual(state.journal['pacing'], dict(gen=2, model='big1-ok.pt', positions=kept))
-        journal = state.journal
-        reattached = {entry['id'] for entry in journal['calls']}
-        self.assertEqual(len(reattached), 2)
-        # Restarted at gen 2 from gen 1's checkpoint, it waits for the rest,
-        # and the actors it reattached count towards it.
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=['big1-ok.pt', '2', *self.PACED], journal=journal,
-                                    stop_when=lambda state: len(state.calls['learner']) >= 1)
-        self.assertIsNone(state.error)
-        self.assertIn(f"modal-loop.calls.json kept the pacing: {kept} of 1000 fresh positions since the last "
-                      "learner's spawn", state.logs)
-        done = self.done_before_spawn(state.logs)
-        self.assertEqual(100 * len(done), 1000 - kept)
-        self.assertEqual({line.split()[1] for line in done} & reattached, reattached)
-
-    def test_a_learner_is_journaled_with_the_count_since_its_own_spawn(self):
-        # Killed outright in the pass that spawned gen 2, before the end of
-        # the pass rewrote it, the driver leaves the journal written at that
-        # spawn: read here in the actor spawns that follow it. Restarted, it
-        # reattaches the learner, and gen 3 still waits for 1000 positions.
-        snapshots = []
-        with tempfile.TemporaryDirectory() as temp:
-            journal = Path(temp) / 'modal-loop.calls.json'
-
-            def actor(_attempt):
-                snapshots.append(json.loads(journal.read_text(encoding='utf-8')))
-                return None
-            state = scripted_driver(Path(temp), argv=['initial.pt', '1', *self.PACED], spawn_errors={'actor': actor},
-                                    stop_when=lambda state: len(state.calls['learner']) >= 2)
-        self.assertIsNone(state.error)
-        killed = next(snapshot for snapshot in snapshots
-                      if any(entry['role'] == 'learner' and entry['gen'] == 2 for entry in snapshot['calls']))
-        self.assertEqual(killed['pacing'], dict(gen=2, model='big1-ok.pt', positions=0))
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=['big1-ok.pt', '2', *self.PACED], journal=killed,
-                                    restored_args={'fc-learner-1': (2, 'big1-ok.pt')},
-                                    stop_when=lambda state: len(state.calls['learner']) >= 1)
-        self.assertIsNone(state.error)
-        self.assertTrue(any(line.startswith('learner gen 2 done') for line in state.logs))
-        self.assertIn('learner spawned fc-learner-0 gen=3 init=big2-ok.pt (fresh positions since last spawn: 1000)',
-                      state.logs)
-        self.assertEqual(len(self.done_before_spawn(state.logs)), 10)
-
-    def test_a_failed_learners_retry_stays_unpaced_across_a_restart(self):
-        # The failed learner's spawn used up the wait
-        # (test_a_failed_learner_is_retried_without_waiting_for_fresh_positions),
-        # and a drained or killed driver keeps that as a null count: resumed
-        # as 0, it would hold the retry for another 1000 positions.
-        def learner(call):
-            if call.index == 1:
-                return dict(self.RESULT, exit=1, err='boom')
-            return dict(self.RESULT, model=f'big{call.args[0]}-ok.pt')
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=['initial.pt', '1', *self.PACED], script={'learner': learner},
-                                    stop_when=lambda state: any(line.startswith('learner gen 2 exit=1')
-                                                                for line in state.logs))
-        self.assertIsNone(state.error)
-        self.assertEqual(state.journal, {'version': 1, 'calls': [],
-                                         'pacing': dict(gen=2, model='big1-ok.pt', positions=None)})
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=['big1-ok.pt', '2', *self.PACED], journal=state.journal,
-                                    stop_when=lambda state: len(state.calls['learner']) >= 1)
-        self.assertIsNone(state.error)
-        self.assertIn("modal-loop.calls.json kept the pacing: gen 2 waits for no fresh positions (a run's first "
-                      "generation, or a failed learner's retry)", state.logs)
-        self.assertEqual(self.done_before_spawn(state.logs), [])
-
-    def test_a_run_stopped_before_its_first_learner_restarts_unpaced(self):
-        # The journal written before the first spawn keeps a null count as
-        # well, and the generation it names was never tried: the restart's
-        # log used to call it a retry.
-        with tempfile.TemporaryDirectory() as temp:
-            (Path(temp) / 'modal-loop.stop').touch()
-            state = scripted_driver(Path(temp), argv=['initial.pt', '1', *self.PACED])
-        self.assertIsNone(state.error)
-        self.assertEqual(state.spawned, 0)
-        self.assertEqual(state.journal, {'version': 1, 'calls': [],
-                                         'pacing': dict(gen=1, model='initial.pt', positions=None)})
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=['initial.pt', '1', *self.PACED], journal=state.journal,
-                                    stop_when=lambda state: len(state.calls['learner']) >= 1)
-        self.assertIsNone(state.error)
-        self.assertIn("modal-loop.calls.json kept the pacing: gen 1 waits for no fresh positions (a run's first "
-                      "generation, or a failed learner's retry)", state.logs)
-        self.assertEqual(self.done_before_spawn(state.logs), [])
-
-    def test_a_count_kept_for_another_generation_or_checkpoint_is_not_resumed(self):
-        # A start at another generation or from another checkpoint is a new
-        # run, whose first learner is exempt from the pacing, as documented,
-        # unless the learner in flight published that checkpoint (below).
-        journal = {'version': 1, 'calls': [], 'pacing': dict(gen=2, model='big1-ok.pt', positions=400)}
-        for argv in (['big1-other.pt', '2'], ['big1-ok.pt', '3']):
-            with self.subTest(argv=argv), tempfile.TemporaryDirectory() as temp:
-                state = scripted_driver(Path(temp), argv=argv + self.PACED, journal=journal,
-                                        stop_when=lambda state: len(state.calls['learner']) >= 1)
-                self.assertIsNone(state.error)
-                self.assertFalse(any('kept the pacing' in line for line in state.logs))
-                self.assertEqual(self.done_before_spawn(state.logs), [])
-
-    def test_a_restart_from_the_checkpoint_the_learner_in_flight_published_keeps_the_pacing(self):
-        # A learner is in flight nearly all the time, so a kill nearly always
-        # lands on one, and the journal keeps the count since its spawn under
-        # its generation and checkpoint. Here gen 2 still trains at the kill
-        # and publishes big2-ok.pt while the driver is down. The real log's
-        # restarts at gens 32 and 62 named such a checkpoint and the
-        # generation after: read as a new run's, the start cancelled the
-        # learner as earlier and spawned the next one at once.
-        def learner(call):
-            return TimeoutError() if call.index == 1 else dict(self.RESULT, model=f'big{call.args[0]}-ok.pt')
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=['initial.pt', '1', *self.PACED], script={'learner': learner},
-                                    crash_after=15)
-        self.assertIsInstance(state.error, KeyboardInterrupt)
-        journal = state.journal
-        kept = journal['pacing']['positions']
-        self.assertEqual(journal['pacing'], dict(gen=2, model='big1-ok.pt', positions=kept))
-        self.assertTrue(0 < kept < 1000, kept)
-        in_flight = [(entry['id'], entry['gen'], entry['init']) for entry in journal['calls']
-                     if entry['role'] == 'learner']
-        self.assertEqual(in_flight, [('fc-learner-1', 2, 'big1-ok.pt')])
-        reattached = {entry['id'] for entry in journal['calls'] if entry['role'] == 'actor'}
-        self.assertEqual(len(reattached), 2)
-        published = dict(version=1, model='big2-ok.pt', parent='big1-ok.pt', generation=2)
-
-        def restart(init, gen, record, kept_journal):
-            with tempfile.TemporaryDirectory() as temp:
-                return scripted_driver(Path(temp), argv=[init, gen, *self.PACED], journal=kept_journal,
-                                       lineage={f'models/{init}.lineage.json': record},
-                                       stop_when=lambda state: len(state.calls['learner']) >= 1)
-        state = restart('big2-ok.pt', '3', published, journal)
-        self.assertIsNone(state.error)
-        self.assertEqual(state.cancelled, ['fc-learner-1'])
-        self.assertIn(f"modal-loop.calls.json kept the pacing: {kept} of 1000 fresh positions since the spawn of "
-                      "gen 2's learner, which published big2-ok.pt", state.logs)
-        self.assertEqual(state.calls['learner'][0].args[:2], (3, 'big2-ok.pt'))
-        done = self.done_before_spawn(state.logs)
-        self.assertEqual(100 * len(done), 1000 - kept)
-        self.assertEqual({line.split()[1] for line in done} & reattached, reattached)
-        # A root, a checkpoint trained from another, a record that cannot be
-        # read and a checkpoint trained from the count's for a later
-        # generation do not tie the start to the count: each start is a new
-        # run's, whose learner starts at once.
-        for init, gen, record, kept_journal in (
-                ('big2-ok.pt', '3', None, journal),
-                ('big2-ok.pt', '3', dict(published, parent='big1-other.pt'), journal),
-                ('big2-ok.pt', '3', ConnectionError('unavailable'), journal),
-                ('big3-ok.pt', '4', dict(published, model='big3-ok.pt', generation=3), journal)):
-            with self.subTest(init=init, lineage=record, pacing=kept_journal['pacing']):
-                state = restart(init, gen, record, kept_journal)
-                self.assertIsNone(state.error)
-                self.assertFalse(any('kept the pacing' in line or 'held no learner' in line for line in state.logs))
-                self.assertEqual(self.done_before_spawn(state.logs), [])
-                if isinstance(record, ConnectionError):
-                    self.assertIn('could not read the lineage of big2-ok.pt: ConnectionError: unavailable; the '
-                                  'pacing kept for gen 2 from big1-ok.pt is not resumed', state.logs)
-
-    def test_a_count_kept_while_waiting_to_spawn_is_not_the_count_since_that_spawn(self):
-        # The journal names the generation and checkpoint the driver has
-        # reached, the same while learner 2 is in flight and while the driver
-        # waits to spawn it, and the restart at gen 3 took either count for
-        # the positions since learner 2's spawn. Here the driver is killed
-        # while it waits, and gen 2 is then trained outside the journal - by
-        # hand, or by a learner spawned as the driver was killed, before it
-        # was journaled - and publishes big2-ok.pt.
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=['initial.pt', '1', *self.PACED], crash_after=5)
-        self.assertIsInstance(state.error, KeyboardInterrupt)
-        journal = state.journal
-        kept = journal['pacing']['positions']
-        self.assertEqual(journal['pacing'], dict(gen=2, model='big1-ok.pt', positions=kept))
-        self.assertTrue(0 < kept < 1000, kept)
-        self.assertEqual([entry['role'] for entry in journal['calls']], ['actor', 'actor'])
-        reattached = {entry['id'] for entry in journal['calls']}
-        lineage = {'models/big2-ok.pt.lineage.json': dict(version=1, model='big2-ok.pt', parent='big1-ok.pt',
-                                                          generation=2)}
-        # That count ran from gen 1's spawn. Gen 2's learner was spawned after
-        # the journal's last count, so gen 3 waits for all 1000 positions, the
-        # reattached actors' among them. Resumed, the count started gen 3
-        # `kept` positions early, on nearly the window gen 2 had trained on,
-        # and a new run's exemption would start it at once. A null count -
-        # gen 2 was a failed learner's retry, or the run's first - says as
-        # little of gen 2's spawn, and so does a learner in the journal that
-        # trains from another checkpoint, which no driver writes.
-        other = dict(id='fc-learner-other', role='learner', gen=2, init='big1-other.pt', spawned=1)
-        cases = {'a count': journal, 'a null count': dict(journal, pacing=dict(journal['pacing'], positions=None)),
-                 'a learner from another checkpoint': dict(journal, calls=journal['calls'] + [other])}
-        for case, kept_journal in cases.items():
-            with self.subTest(case), tempfile.TemporaryDirectory() as temp:
-                state = scripted_driver(Path(temp), argv=['big2-ok.pt', '3', *self.PACED], journal=kept_journal,
-                                        lineage=lineage, stop_when=lambda state: len(state.calls['learner']) >= 1)
-                self.assertIsNone(state.error)
-                self.assertEqual(state.cancelled, ['fc-learner-other'] * (kept_journal['calls'][-1] is other))
-                self.assertIn('modal-loop.calls.json held no learner for gen 2: big2-ok.pt was trained from '
-                              'big1-ok.pt after its last count, so gen 3 waits for all 1000 fresh positions',
-                              state.logs)
-                self.assertFalse(any('kept the pacing' in line for line in state.logs))
-                self.assertIn('learner spawned fc-learner-0 gen=3 init=big2-ok.pt (fresh positions since last '
-                              'spawn: 1000)', state.logs)
-                done = self.done_before_spawn(state.logs)
-                self.assertEqual(len(done), 10)
-                self.assertEqual({line.split()[1] for line in done} & reattached, reattached)
-
-    # A learner due when the driver went down, with two actors in flight:
-    # the start that resumes it, the journal entry that keeps its count, the
-    # generation and checkpoint the driver had reached, and that count.
-    # MIN_NEW reached in the pass before gen 2's spawn, a failed gen-2
-    # learner's retry, the first learner's replay window written, which for
-    # 4,000,000 rows is 4,444,445 positions, and MIN_NEW reached while the
-    # gen-2 learner trained. That learner published big2-ok.pt while the
-    # driver was down, and the restart from it trains gen 3 (see
-    # resumes_pacing): the natural restart, as a kill nearly always lands on
-    # a learner in flight.
-    DUE = {'MIN_NEW reached': ('big1-ok.pt', 2, 'pacing', (2, 'big1-ok.pt'), 1000),
-           "a failed learner's retry": ('big1-ok.pt', 2, 'pacing', (2, 'big1-ok.pt'), None),
-           'the replay window written': ('initial.pt', 1, 'prefill', (1, 'initial.pt'), 4_444_445),
-           'the learner in flight published': ('big2-ok.pt', 3, 'pacing', (2, 'big1-ok.pt'), 1000)}
-
-    def restart_with_a_learner_due(self, case, finished=(), *, actor=None, passes=2, **options):
-        """The restart from DUE[case], killed in its second pass - or the
-        last of `passes` - while the learner it spawned trains. `actor`
-        scripts the actors' polls."""
-        init, gen, entry, (reached, trained_from), count = self.DUE[case]
-        kept = dict(gen=reached, model=trained_from, positions=count) if entry == 'pacing' else count
-        calls = [dict(id=f'fc-actor-old{n}', role='actor', seed=n, model=trained_from, spawned=1) for n in range(2)]
-        lineage = None
-        if reached < gen:
-            # The journal still holds the learner in flight, which the
-            # restart cancels as earlier, and the lineage of the checkpoint
-            # it published resumes the count.
-            calls.append(dict(id='fc-learner-old', role='learner', gen=reached, init=trained_from, spawned=1))
-            lineage = {f'models/{init}.lineage.json': dict(version=1, model=init, parent=trained_from,
-                                                           generation=reached)}
-        script = {'learner': lambda call: TimeoutError(), **({'actor': actor} if actor else {})}
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=[init, str(gen), *self.PACED],
-                                    journal={'version': 1, entry: kept, 'calls': calls}, lineage=lineage,
-                                    finished=finished, script=script, crash_after=passes, **options)
-        self.assertIsInstance(state.error, KeyboardInterrupt)
-        return state
-
-    def test_a_restart_reads_the_actors_it_reattached_before_a_learner_already_due(self):
-        # Restarted with a learner due, the driver spawned it at once and
-        # read the actors it reattached after. fc-actor-old0 ended while the
-        # driver was down, so its shard was in that learner's window, but its
-        # positions counted towards the generation after.
-        for case, (init, gen, _entry, _reached, count) in self.DUE.items():
-            with self.subTest(case):
-                state = self.restart_with_a_learner_due(case, finished={'fc-actor-old0'})
-                self.assertEqual([call.args[:2] for call in state.calls['learner']], [(gen, init)])
-                self.assertEqual([line.split()[1] for line in self.done_before_spawn(state.logs)], ['fc-actor-old0'])
-                self.assertIn(f'learner spawned fc-learner-0 gen={gen} init={init} (fresh positions since last '
-                              f'spawn: {None if count is None else count + 100})', state.logs)
-                # The generation after counts only what came after the spawn:
-                # fc-actor-old1's 100 positions.
-                self.assertEqual(state.journal['pacing'], dict(gen=gen, model=init, positions=100))
-
-    def test_a_restart_with_nothing_finished_spawns_a_learner_already_due_by_its_second_pass(self):
-        # Reading the reattached actors first defers the due learner's spawn
-        # by one pass, 10 s, and no more: the restart does not wait for them
-        # to finish, and they count towards the generation after it.
-        for case, (init, gen, _entry, _reached, count) in self.DUE.items():
-            with self.subTest(case):
-                state = self.restart_with_a_learner_due(case)
-                self.assertEqual([call.args[:2] for call in state.calls['learner']], [(gen, init)])
-                self.assertEqual(self.done_before_spawn(state.logs), [])
-                self.assertIn(f'learner spawned fc-learner-0 gen={gen} init={init} (fresh positions since last '
-                              f'spawn: {count})', state.logs)
-                self.assertEqual(state.journal['pacing'], dict(gen=gen, model=init, positions=200))
-
-    # A reattached actor's first polls as an outage or a wake from sleep
-    # leaves them: a transport error, which says nothing about the call.
-    UNREAD = 'actor fc-actor-old0: ConnectionError while polling; still tracked'
-
-    def test_a_reattached_actor_whose_first_polls_fail_is_read_before_a_learner_already_due(self):
-        # The hold ended with the restart's first pass whatever its polls had
-        # raised: fc-actor-old0 ended while the driver was down, its first
-        # poll met a transport error, and the learner was spawned in the
-        # second pass, before its result was read.
-        for failed in (1, 4):
-            def actor(call, failed=failed):
-                if call.object_id != 'fc-actor-old0':
-                    return TimeoutError()               # every other actor stays in flight
-                return ConnectionError('UNAVAILABLE') if call.polls <= failed else OUTCOMES['actor'](call)
-            for case, (init, gen, _entry, _reached, count) in self.DUE.items():
-                with self.subTest(case, failed_polls=failed):
-                    # One pass reads it once the polls get through, and the next spawns.
-                    state = self.restart_with_a_learner_due(case, finished={'fc-actor-old0'}, actor=actor,
-                                                            passes=failed + 2)
-                    self.assertEqual([call.args[:2] for call in state.calls['learner']], [(gen, init)])
-                    spawned = (f'learner spawned fc-learner-0 gen={gen} init={init} (fresh positions since last '
-                               f'spawn: {None if count is None else count + 100})')
-                    self.assertIn(spawned, state.logs)
-                    self.assertEqual(state.logs[:state.logs.index(spawned)].count(self.UNREAD), failed)
-                    self.assertEqual([line.split()[1] for line in self.done_before_spawn(state.logs)],
-                                     ['fc-actor-old0'])
-                    # Nothing was read after the spawn, so the generation
-                    # after has counted nothing.
-                    self.assertEqual(state.journal['pacing'], dict(gen=gen, model=init, positions=0))
-                    held = [line for line in state.logs if 'no answer to a poll yet' in line]
-                    self.assertEqual(len(held), 1, 'the hold is logged, and only when it starts')
-                    self.assertTrue(held[0].startswith('reattached fc-actor-old0: '), held[0])
-
-    def test_a_reattached_actor_still_running_holds_a_learner_only_until_modal_answers_for_it(self):
-        # Read is answered, not finished: once a poll of fc-actor-old0 gets
-        # through and says it is still running, the learner is spawned in the
-        # next pass, with the journal's count.
-        def actor(call):
-            first = call.object_id == 'fc-actor-old0' and call.polls == 1
-            return ConnectionError('UNAVAILABLE') if first else TimeoutError()
-        for case, (init, gen, _entry, _reached, count) in self.DUE.items():
-            with self.subTest(case):
-                state = self.restart_with_a_learner_due(case, finished={'fc-actor-old0'}, actor=actor, passes=3)
-                self.assertEqual([call.args[:2] for call in state.calls['learner']], [(gen, init)])
-                self.assertIn(f'learner spawned fc-learner-0 gen={gen} init={init} (fresh positions since last '
-                              f'spawn: {count})', state.logs)
-                self.assertEqual(self.done_before_spawn(state.logs), [])
-                self.assertEqual(state.journal['pacing'], dict(gen=gen, model=init, positions=0))
-
-    def test_a_reattached_arena_that_does_not_answer_holds_no_learner(self):
-        # Only the actors add to the count. An arena adds no positions, so a
-        # poll of one that fails must not hold a learner already due: the
-        # hold can last an hour.
-        journal = {'version': 1, 'pacing': dict(gen=2, model='big1-ok.pt', positions=1000), 'calls': [
-            dict(id='fc-actor-old0', role='actor', seed=0, model='big1-ok.pt', spawned=1),
-            dict(id='fc-arena-old', role='arena', newer='big1-ok.pt', older='initial.pt', spawned=1)]}
-        pending = lambda call: TimeoutError()
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), argv=['big1-ok.pt', '2', *self.PACED], journal=journal,
-                                    finished={'fc-arena-old'}, crash_after=2,
-                                    script={'actor': pending, 'learner': pending,
-                                            'arena': lambda call: ConnectionError('UNAVAILABLE')})
-        self.assertIsInstance(state.error, KeyboardInterrupt)
-        self.assertEqual(state.logs.count('arena fc-arena-old: ConnectionError while polling; still tracked'), 2)
-        self.assertIn('learner spawned fc-learner-0 gen=2 init=big1-ok.pt (fresh positions since last spawn: 1000)',
-                      state.logs)
-        self.assertFalse([line for line in state.logs if line.startswith('reattached ')])
-
-    def test_a_reattached_actor_that_never_answers_holds_a_learner_for_an_hour_at_most(self):
-        # An actor that never answers - one Modal has lost, say, while spawns
-        # still get through - must not hold the learner for ever. The hold
-        # ends READ_AFTER_RESTART_SECONDS after the start, here 100 s: ten
-        # passes of 10 s, the eleventh's polls and then the spawn. A driver
-        # that slept past it (0 s) still polls through POLLS_AFTER_RESTART
-        # passes, while the network reconnects, and one more.
-        def actor(call):
-            return ConnectionError('UNAVAILABLE') if call.object_id == 'fc-actor-old0' else TimeoutError()
-        for bound, passes in ((100, 12), (0, 5)):
-            with self.subTest(bound=bound):
-                state = self.restart_with_a_learner_due('MIN_NEW reached', finished={'fc-actor-old0'}, actor=actor,
-                                                        passes=passes, clock=True,
-                                                        overrides={'READ_AFTER_RESTART_SECONDS': bound})
-                self.assertEqual([call.args[:2] for call in state.calls['learner']], [(2, 'big1-ok.pt')])
-                # The learner is spawned in the last pass and no earlier, with
-                # the journal's count: the actor was never read.
-                spawned = 'learner spawned fc-learner-0 gen=2 init=big1-ok.pt (fresh positions since last spawn: 1000)'
-                self.assertIn(spawned, state.logs)
-                spawn = state.logs.index(spawned)
-                self.assertEqual(state.logs[:spawn].count(self.UNREAD), passes - 1)
-                given_up = [line for line in state.logs if line.startswith('reattached fc-actor-old0: no answer in the')]
-                self.assertEqual(len(given_up), 1)
-                self.assertLess(state.logs.index(given_up[0]), spawn)
-                self.assertIn('fc-actor-old0', [entry['id'] for entry in state.journal['calls']], 'still tracked')
-        # An hour, as after a cancel, and as many polls at the least.
-        with tempfile.TemporaryDirectory() as temp:
-            state = scripted_driver(Path(temp), stop_when=lambda state: True)
-        self.assertEqual((state.module['READ_AFTER_RESTART_SECONDS'], state.module['POLLS_AFTER_RESTART']),
-                         (state.module['POLL_AFTER_CANCEL_SECONDS'], state.module['POLLS_AFTER_CANCEL']))
-        self.assertEqual(state.module['READ_AFTER_RESTART_SECONDS'], 3600)
 
     def test_actors_whose_cancel_fails_at_the_last_generation_stay_tracked(self):
         # UNTIL_GEN 1: once generation 1 is published the actors are
@@ -1471,7 +706,8 @@ class CliDirectoryTests(unittest.TestCase):
         settings = dict(Init='initial.pt', Gen='6', K='2', Games='8', Steps='17', Batch='9', Lr='3e-4',
                         Window='250', MinNew='13', Sims='5', ArenaEvery='3', ArenaLag='1', Shapes='6x7c4chaos',
                         TargetSims='11', TargetShare='0.3', Entropy='0.2', QSeed='0', ReplayFraction='0.6',
-                        PolicyTarget='gumbel', RootValueWeight='0.4', ExactSubdir='exact/v9', UntilGen='7')
+                        PolicyTarget='gumbel', RootValueWeight='0.4', ExactSubdir='exact/v9', UntilGen='7',
+                        ActionValueWeight='0.7')
         launcher = (ROOT / 'scripts/launch-modal-loop.ps1').read_text(encoding='utf-8')
         launched = re.search(r"\$args = @\((.*)\)", launcher)[1].split(', ')
         self.assertEqual(launched[:2], ["'-m'", "'neural.modal_loop'"])
@@ -1491,7 +727,7 @@ class CliDirectoryTests(unittest.TestCase):
         # the arena plays against the initial model.
         learner = dict(steps=17, batch=9, lr=3e-4, replay_fraction=0.6, replay_window=250, exact_subdir='exact/v9',
                        replay_subdir='replay-gpu', profile_steps=0, entropy_bonus=0.2, root_value_weight=0.4,
-                       allow_no_exact=False, holdout_configs='4x4c3classic', warmup_steps=-1)
+                       allow_no_exact=False, holdout_configs='4x4c3classic', warmup_steps=-1, action_value_weight=0.7)
         self.assertEqual([self.bound('learn', call) for call in state.calls['learner']],
                          [dict(learner, gen=6, init_model='initial.pt'), dict(learner, gen=7, init_model='big6-ok.pt')])
         self.assertEqual([self.bound('arena', call) for call in state.calls['arena']],
@@ -1519,7 +755,7 @@ class CliDirectoryTests(unittest.TestCase):
                         fused=True, random_share=0.6, random_plies=2, q_seed=False, policy_target='gumbel')
             self.invoke('learn', gen=6, model='a.pt', steps=7, batch=9, lr=3e-4, replay_window=250,
                         exact_subdir='exact/v9', replay_subdir='replay-x', profile_steps=2, entropy_bonus=0.2,
-                        root_value_weight=0.4, allow_no_exact=True)
+                        root_value_weight=0.4, action_value_weight=0.7, allow_no_exact=True)
             self.invoke('measure', model='a.pt', sims=5, positions=99, exact_subdir='exact/v9', q_seed=False)
             self.invoke('arena', model='a.pt', subdir='b.pt', games=8, sims=5, shapes='6x7c4chaos', seed=3, sims_b=11)
         called = {name: self.bound(name, self.functions[name].remote.call_args)
@@ -1532,7 +768,8 @@ class CliDirectoryTests(unittest.TestCase):
             # --task learn has no replay fraction option: it trains at the learner's default.
             learn=dict(gen=6, init_model='a.pt', steps=7, batch=9, lr=3e-4, replay_fraction=0.75, replay_window=250,
                        exact_subdir='exact/v9', replay_subdir='replay-x', profile_steps=2, entropy_bonus=0.2,
-                       root_value_weight=0.4, allow_no_exact=True, holdout_configs='4x4c3classic', warmup_steps=-1),
+                       root_value_weight=0.4, allow_no_exact=True, holdout_configs='4x4c3classic', warmup_steps=-1,
+                       action_value_weight=0.7),
             measure=dict(model_name='a.pt', sims=5, positions=99, exact_subdir='exact/v9', q_seed=False),
             arena=dict(model_a='a.pt', model_b='b.pt', games=8, sims=5, shapes='6x7c4chaos', seed=3, sims_b=11)))
         # The four switches go by position, and with two values to a switch

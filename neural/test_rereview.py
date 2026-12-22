@@ -114,15 +114,39 @@ class RereviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.object(build_dataset, 'PairTable', Table), \
                 patch.object(build_dataset, 'SHARD', 64):
             root = Path(temp)
-            build_dataset.build(root, 128, 'fixture:4:5:4:chaos', seed=17)
-            build_dataset.build(root, 64, 'fixture:4:5:4:chaos', seed=99, start_index=2)
-            for index in range(3):
-                saved = torch.load(root/f'4x5c4chaos-{index:04d}.pt', weights_only=True)
+            build_dataset.build(root, 128, 'fixture:4:5:4:chaos')
+            build_dataset.build(root, 64, 'fixture:4:5:4:chaos', start_index=2)
+            shards = [torch.load(root/f'4x5c4chaos-{index:04d}.pt', weights_only=True) for index in range(3)]
+            for index, saved in enumerate(shards):
                 self.assertEqual(saved['split_version'], SPLIT_VERSION)
                 self.assertEqual(saved['split'], 'validation' if index == 0 else 'train')
                 self.assertTrue(bool((validation_mask(saved['planes']) == (index == 0)).all()))
-            with self.assertRaises(SystemExit):
-                build_dataset.build(root, 1, 'fixture:4:5:4:chaos', seed=9)
+            self.assertFalse(torch.equal(shards[1]['planes'], shards[2]['planes']), 'each shard draws its own rows')
+            # A shard is kept whole or refused: this call wants one row of it.
+            with self.assertRaisesRegex(SystemExit, 'already exists with 64 rows, not 1'):
+                build_dataset.build(root, 1, 'fixture:4:5:4:chaos')
+
+            # Modal starts a preempted call again from the top, and it used to
+            # refuse its own finished shards for ever.
+            again = root / 'again'
+            again.mkdir()
+            save, saves = torch.save, []
+
+            def interrupted(*args):
+                saves.append(args)
+                if len(saves) == 2:
+                    raise KeyboardInterrupt
+                return save(*args)
+            with patch.object(torch, 'save', interrupted), self.assertRaises(KeyboardInterrupt):
+                build_dataset.build(again, 192, 'fixture:4:5:4:chaos')
+            self.assertEqual([path.name for path in again.glob('*.pt')], ['4x5c4chaos-0000.pt'])
+            with patch.object(torch, 'save', side_effect=save) as written:
+                build_dataset.build(again, 192, 'fixture:4:5:4:chaos')
+            self.assertEqual(written.call_count, 2, 'the finished shard is not drawn again')
+            for index, whole in enumerate(shards):
+                resumed = torch.load(again/f'4x5c4chaos-{index:04d}.pt', weights_only=True)
+                for key in ('planes', 'legal', 'policy', 'wdl', 'q'):
+                    self.assertTrue(torch.equal(resumed[key], whole[key]), (index, key))
 
     def test_replay_cap_samples_the_cut_shard_across_its_plies(self):
         # Self-play shards are ply-major (row i here is ply i // 4 of four
@@ -164,15 +188,17 @@ class RereviewTests(unittest.TestCase):
         counts = torch.zeros(40)
         with patch.object(distill, 'SPLIT_CHUNK', 8):
             for seed in range(400):
-                rows = torch.cat([c['wdl'] for c in distill.filtered_chunks(replay, [], limit=10, seed=seed)])
+                rows = torch.cat([c['wdl'] for c in distill.filtered_chunks(replay, [], limit=10, seed=seed, tested=[])])
                 self.assertEqual(len(set(rows.tolist())), 10)
                 counts[rows] += 1
             # Validation reads keep taking the first rows, in order.
-            head = torch.cat([c['wdl'] for c in distill.filtered_chunks(replay, [], limit=10)])
+            head = torch.cat([c['wdl'] for c in distill.filtered_chunks(replay, [], limit=10, tested=[])])
         # 400 draws of 10 of 40 rows keep each row 100 times in expectation.
         self.assertGreater(float(counts.min()), 60)
         self.assertLess(float(counts.max()), 140)
         self.assertEqual(head.tolist(), list(range(10)))
+        with self.assertRaisesRegex(ValueError, 'boards that have an exact test set'):
+            list(distill.filtered_chunks(replay, []))
 
     def test_replay_window_is_applied_after_filtering_and_across_files(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,

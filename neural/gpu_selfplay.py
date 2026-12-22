@@ -145,7 +145,7 @@ def _random_openings(picks, rng):
 
 
 def _finish_shard(record_planes, record_legal, record_policy, record_valid,
-                  outcome_final, end_ply, record_root=None):
+                  outcome_final, end_ply, record_root=None, record_value=None, record_visits=None):
     """Flatten completed games and derive mover-relative WDL targets on GPU."""
     completed = end_ply >= 0
     valid = record_valid & completed[None, :]
@@ -169,6 +169,10 @@ def _finish_shard(record_planes, record_legal, record_policy, record_valid,
         # The search's own value of each position, for the player to move:
         # a lower-variance companion to the game's outcome.
         **({"root_value": record_root[valid].to(torch.float16).cpu()} if record_root is not None else {}),
+        # And its value of each action it tried, with the simulations behind
+        # it: what the Q head can learn from on boards without exact tables.
+        **({"action_value": record_value[valid].cpu(), "visits": record_visits[valid].cpu()}
+           if record_visits is not None else {}),
         # Replay has no exact per-action targets. Avoid an all-3 int64 tensor
         # (~416 MB at four million rows); the learner materializes 3 lazily.
         "q_default": 3,
@@ -204,6 +208,8 @@ def run(model_path, out_dir, games_total, shapes, seed=20260902):
     record_policy = torch.empty((MAX_PLIES, n, ACTIONS), dtype=torch.float32, device=device)
     record_valid = torch.zeros((MAX_PLIES, n), dtype=torch.bool, device=device)
     record_root = torch.zeros((MAX_PLIES, n), dtype=torch.float32, device=device)
+    record_value = torch.zeros((MAX_PLIES, n, ACTIONS), dtype=torch.float16, device=device)
+    record_visits = torch.zeros((MAX_PLIES, n, ACTIONS), dtype=torch.uint8, device=device)
     outcome_final = torch.full((n,), 9, dtype=torch.int64, device=device)  # 9 = unfinished
     end_ply = torch.full((n,), -1, dtype=torch.int64, device=device)
 
@@ -257,6 +263,8 @@ def run(model_path, out_dir, games_total, shapes, seed=20260902):
         record_policy[ply, live] = target
         record_valid[ply, live] = True
         record_root[ply, live] = searched_value
+        record_value[ply, live] = (value_sum / visits.clamp(min=1)).to(torch.float16)
+        record_visits[ply, live] = visits.clamp(max=255).to(torch.uint8)
 
         is_drop = choice < 10
         history.append_or_reset(live, hashes, is_drop)
@@ -280,7 +288,7 @@ def run(model_path, out_dir, games_total, shapes, seed=20260902):
 
     shard, capped, positions = _finish_shard(
         record_planes, record_legal, record_policy, record_valid, outcome_final, end_ply,
-        record_root)
+        record_root, record_value, record_visits)
     # The board each game was dealt, capped games included: the rows cannot
     # say how many games a board got. The learner never reads it, but a shard
     # diagnostic outside the repository does.

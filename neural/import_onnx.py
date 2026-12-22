@@ -13,15 +13,25 @@ affine parameters that do so are gone.
 The import walks the graph in execution order, checks that it is the network
 in neural/model.py - stem, residual tower, column convolution, the linear
 heads found by which outputs they feed - and rebuilds each BatchNorm around
-its folded convolution. The convolution keeps the folded weight without its
-bias, and the normalisation after it is chosen so that, whatever running
-statistics it holds, eval mode is the identity plus that bias:
+its folded convolution. Each filter w comes back as s w, without its bias, and
+the normalisation after it is chosen so that, whatever running statistics it
+holds, eval mode gives the folded convolution's own output:
 
-    running_mean = m, running_var = v, weight = sqrt(v + eps), bias = m + folded bias
+    running_mean = s m, running_var = s^2 v,
+    weight = sqrt(s^2 v + eps) / s, bias = m + folded bias
 
-With m and v the per-channel mean and (batch) variance of the convolution's
-output over realistic positions, a training batch normalises by statistics
-close to the running ones, so train mode stays close to eval mode as well.
+With m and v the per-channel mean and (batch) variance of the folded
+convolution's output over realistic positions, a training batch normalises by
+statistics close to the running ones, so train mode stays close to eval mode
+as well.
+
+The factor s matters to training alone. BatchNorm hides a filter's size from
+the output, but an Adam step has a size of its own, so a small filter turns
+faster. Folding shrinks the tower's first convolutions about tenfold and its
+second ones twofold; an import that left them so trained half of the tower at
+some ten times its old rate (generations 505 to 555). s gives every filter
+the size it had in training (FILTER_RMS).
+
 The calibration positions come from cheap tactical playouts over every board
 shape and rule set self-play uses: take a win, avoid a move that loses at once
 or hands the opponent an immediate win, otherwise play at random.
@@ -64,6 +74,14 @@ HEADS = {
 WIDTHS = {"drop_logit": 1, "transform_logit": 3, "drop_q": 3, "transform_q": 9, "value": 3}
 PASSTHROUGH = ("Cast", "Identity")    # fp16 exports cast at their inputs and outputs
 TRANSFORM_WEIGHT = 0.5                # a transform is drawn half as often as a drop
+# Root mean square of a filter's weights in training, by layer. No checkpoint
+# of a trained generation is left, but the exports of 453 and 504 tell it: a
+# fold scales each filter by one number, so the angle between the two is the
+# angle the trained filter turned by, and the linear heads, which no fold
+# touches, show how far Adam moved a weight meanwhile (0.026). Displacement
+# over tangent of the angle is the size: medians 0.106 and 0.108 for the
+# tower's first and second convolutions (14 degrees), measured 2026-12-22.
+FILTER_RMS = {"stem": 0.50, "tower": 0.107, "column": 0.27}
 MAX_PLIES = 120
 
 
@@ -206,33 +224,39 @@ def folded_weights(model):
     return arch, folded, heads
 
 
-def _set_normalisation(norm, folded_bias, mean, var):
-    """Eval mode computes x + folded_bias for these running statistics."""
+def _set_normalisation(norm, folded_bias, scale, mean, var):
+    """Eval mode computes x / scale + folded_bias for these running
+    statistics of x, the output of a convolution whose filters were enlarged
+    by `scale`."""
     with torch.no_grad():
         norm.running_mean.copy_(mean)
         norm.running_var.copy_(var)
-        norm.weight.copy_(torch.sqrt(var + norm.eps))
-        norm.bias.copy_(mean + folded_bias)
+        norm.weight.copy_(torch.sqrt(var + norm.eps) / scale)
+        norm.bias.copy_(mean / scale + folded_bias)
 
 
 def build_network(arch, folded, heads):
-    """PolicyValueNet holding the folded weights, and (norm, folded bias) for
-    each BatchNorm. The norms start as the identity plus their bias for
-    running statistics (0, 1): exact in eval mode before calibration too."""
+    """PolicyValueNet holding the folded filters at their size in training
+    (FILTER_RMS), and (norm, folded bias, scale) for each BatchNorm. The norms
+    start for running statistics (0, 1): exact in eval mode before
+    calibration too."""
     net = PolicyValueNet(*arch)
-    pairs = [(net.stem[0], net.stem[1])]
+    layers = [(net.stem[0], net.stem[1], "stem")]
     for block in net.tower:
-        pairs += [(block.conv1, block.norm1), (block.conv2, block.norm2)]
-    pairs.append((net.column_features[0], net.column_features[1]))
+        layers += [(block.conv1, block.norm1, "tower"), (block.conv2, block.norm2, "tower")]
+    layers.append((net.column_features[0], net.column_features[1], "column"))
     norms = []
     with torch.no_grad():
-        for (conv, norm), (weight, bias) in zip(pairs, folded, strict=True):
+        for (conv, norm, layer), (weight, bias) in zip(layers, folded, strict=True):
             if weight.shape != conv.weight.shape:
                 raise ValueError(f"a {tuple(weight.shape)} convolution where the network has "
                                  f"{tuple(conv.weight.shape)}")
-            conv.weight.copy_(weight)
-            _set_normalisation(norm, bias, torch.zeros_like(bias), torch.ones_like(bias))
-            norms.append((norm, bias))
+            rms = weight.flatten(1).pow(2).mean(dim=1).sqrt()
+            # A dead filter has no direction to enlarge.
+            scale = torch.where(rms > 1e-6, FILTER_RMS[layer] / rms.clamp(min=1e-6), torch.ones_like(rms))
+            conv.weight.copy_(weight * scale[:, None, None, None])
+            _set_normalisation(norm, bias, scale, torch.zeros_like(bias), torch.ones_like(bias))
+            norms.append((norm, bias, scale))
         for name, (weight, bias) in heads.items():
             linear = net.get_submodule(name)
             if weight.shape != linear.weight.shape or bias.shape != linear.bias.shape:
@@ -247,7 +271,7 @@ def calibrate(net, norms, planes, legal, batch_size=64):
     """Sets every BatchNorm's running statistics to the per-channel mean and
     batch variance of its input over these positions, keeping eval mode
     exact (see the module docstring). Returns the number of positions."""
-    totals = {id(norm): None for norm, _ in norms}
+    totals = {id(norm): None for norm, _, _ in norms}
 
     def observe(module, inputs):
         x = inputs[0].detach().double()
@@ -263,7 +287,7 @@ def calibrate(net, norms, planes, legal, batch_size=64):
             count = combined
         totals[id(module)] = (count, mean, m2)
 
-    handles = [norm.register_forward_pre_hook(observe) for norm, _ in norms]
+    handles = [norm.register_forward_pre_hook(observe) for norm, _, _ in norms]
     net.eval()
     try:
         for start in range(0, len(planes), batch_size):
@@ -271,10 +295,10 @@ def calibrate(net, norms, planes, legal, batch_size=64):
     finally:
         for handle in handles:
             handle.remove()
-    for norm, bias in norms:
+    for norm, bias, scale in norms:
         count, mean, m2 = totals[id(norm)]
         # The variance a training batch normalises by: divided by the count.
-        _set_normalisation(norm, bias, mean.float(), (m2 / count).float())
+        _set_normalisation(norm, bias, scale, mean.float(), (m2 / count).float())
     return len(planes)
 
 

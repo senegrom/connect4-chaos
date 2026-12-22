@@ -204,7 +204,7 @@ def scripted_driver(root, *, argv=SMALL, script=None, spawn_errors=None, env=Non
         if stop_when is not None and stop_when(state):
             stop.touch()
 
-    environment = {"C4_NEURAL_ROOT": str(root), "C4_MIRROR": "0", **(env or {})}
+    environment = {"C4_NEURAL_ROOT": str(root), **(env or {})}
     # None in sys.modules makes `import modal` fail, as a missing package does.
     with patch.dict(sys.modules, {"modal": modal if installed else None, "modal.exception": exceptions}), \
             patch.dict(os.environ, {k: v for k, v in environment.items() if v is not None}, clear=True), \

@@ -84,8 +84,15 @@ class OptimizationTests(unittest.TestCase):
             torch.save(replay, root/'gpu-sp-optimized.pt')
             train, held = distill.load_shards(root)
             self.assertFalse(held)
-            self.assertEqual(sum(len(s['wdl']) for s in train), 10)
+            self.assertEqual(sum(len(s['wdl']) for s in train), 20, 'no test set, nothing to keep out')
+            # A test set of the board, on either side of it in Chaos, does.
+            for index, (board, rows) in enumerate(((  '6x6c4classic', 20), ('5x5c4chaos', 20), ('5x5c4classic', 10))):
+                torch.save(shard([(5, 5, 4, False)], split='validation'), root/f'{board}-0000.pt')
+                train, held = distill.load_shards(root)
+                self.assertEqual((len(held), sum(len(s['wdl']) for s in train)), (index + 1, rows), board)
             self.assertTrue(all('q' not in s and s.get('q_default') == 3 for s in train))
+            self.assertEqual(distill.tested_boards([root, root]),
+                             [(5, 5, 4, False), (5, 5, 4, True), (6, 6, 4, False)])
 
     def test_builder_output_is_compact_and_loads(self):
         states = []
@@ -108,7 +115,7 @@ class OptimizationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.object(build_dataset, 'PairTable', Table), \
                 patch.object(build_dataset, 'SHARD', 16):
             root = Path(temp)
-            build_dataset.build(root, 32, 'fixture:4:5:4:chaos', seed=5)
+            build_dataset.build(root, 32, 'fixture:4:5:4:chaos')
             held = torch.load(root/'4x5c4chaos-0000.pt', weights_only=True)
             train = torch.load(root/'4x5c4chaos-0001.pt', weights_only=True)
             for saved in (held, train):
