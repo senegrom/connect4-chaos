@@ -171,16 +171,19 @@ class GuardTests(unittest.TestCase):
         # Whatever ended a previous driver may have ended its calls too.
         detail = dict(actor=dict(seed=1, model='big5.pt'), learner=dict(gen=6, init='big5.pt'),
                       arena=dict(newer='big5.pt', older='big4.pt'))
+        exceptions = sdk_exceptions()
         for role in ROLES:
-            with self.subTest(role):
-                held = [dict(id=f'fc-{role}-old', role=role, spawned=1, restored=False, **detail[role])]
-                journal = dict(version=2, run=dict(gen=6, model='big5.pt', positions=0, prefilling=False), calls=held)
-                state = drive('big5.pt', 6, journal=journal, finished={held[0]['id']}, env={'C4_MAX_FAILURES': '1'},
-                              script={role: lambda call: dict(exit=1, err='')},
-                              stop_when=lambda state: held[0]['id'] in state.collected)
-                self.assertIsNone(state.error)
-                self.assertFalse(any('times in a row' in line for line in state.logs[:state.logs.index(
-                    next(line for line in state.logs if 'exit=1' in line)) + 1]))
+            for how in (dict(exit=1, err=''), exceptions.RemoteError('its container is gone')):
+                with self.subTest(role=role, how=how):
+                    held = [dict(id=f'fc-{role}-old', role=role, spawned=1, restored=False, **detail[role])]
+                    journal = dict(version=2, run=dict(gen=6, model='big5.pt', positions=0, prefilling=False), calls=held)
+                    fails = lambda call: how if call.object_id == held[0]['id'] else OUTCOMES[role](call)
+                    state = drive('big5.pt', 6, journal=journal, finished={held[0]['id']}, exceptions=exceptions,
+                                  env={'C4_MAX_FAILURES': '1'}, script={role: fails},
+                                  stop_when=lambda state: len(state.ticks) >= 4)
+                    self.assertIsNone(state.error)
+                    self.assertTrue(any('exit=1' in line or 'RemoteError' in line for line in state.logs))
+                    self.assertFalse(any('times in a row' in line for line in state.logs), state.logs)
 
     def test_settings_no_run_could_use_are_refused(self):
         for position, value, message in ((0, '0', 'must be positive'), (2, '0', 'must be positive'), (3, '0', 'must be positive'),
