@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import { fail, integerOption, parseArguments as parseCommand } from './cli-options.mjs';
 import { isEntryPoint } from './entry-point.mjs';
@@ -443,7 +445,7 @@ function strategyLookup(entries) {
 // unreachable. It does not solve the handoff positions, so the stored outcomes
 // are checked only where the closure itself decides them: a move that ends
 // the game must store that result, and a move that lets the opponent win at
-// once may not store a draw or a win. proveStrategy checks all of them.
+// once may not store a draw or a win. proveRole checks all of them.
 export function verifyClosure(decoded) {
   const lookup = strategyLookup(decoded.entries);
   const usedKeys = new Set();
@@ -530,33 +532,26 @@ export function verifyClosure(decoded) {
 }
 
 /**
- * Proves every stored outcome, without the oracle that generated them: the
- * release gate's replay of the other classic boards follows each role's
- * closure, solves every handoff position with its own exact solver, and
- * requires each entry to store the value its move forces. `proof` is the
- * manifest's: each role's value from the empty board, and how many positions
- * its closure has with either side to move. A role's value is a lower bound on
- * what that side can get, so two opposite ones are the value of the game.
+ * Proves every outcome stored for one role, 'first' or 'second', without the
+ * oracle that generated them: the release gate's replay of the other classic
+ * boards follows the role's closure, solves every handoff position with its own
+ * exact solver, and requires each entry to store the value its move forces.
+ * `proof` is the manifest's: each role's value from the empty board, and how
+ * many positions its closure has with either side to move.
  */
-export function proveStrategy(decoded, proof) {
+function proveRole(decoded, proof, name) {
   const closure = verifyClosure(decoded);
   const lookup = strategyLookup(decoded.entries);
-  const roles = Object.fromEntries([['first', ROLE_FIRST], ['second', ROLE_SECOND]].map(([name, role]) => [
-    name, replayPerfectClassicPolicy({
-      rows: HEIGHT,
-      columns: WIDTH,
-      connect: 4,
-      role,
-      handoffRemaining: decoded.handoffRemaining,
-      entryCount: closure[name]?.decisions,
-      lookupKey: (key) => lookup.get(key),
-      ...proof?.[name],
-    }),
-  ]));
-  if (roles.first.rootValue !== -roles.second.rootValue) {
-    throw new Error(`The roles do not prove one value: ${roles.first.rootValue} and ${roles.second.rootValue}.`);
-  }
-  return { value: roles.first.rootValue, ...roles };
+  return replayPerfectClassicPolicy({
+    rows: HEIGHT,
+    columns: WIDTH,
+    connect: 4,
+    role: name === 'first' ? ROLE_FIRST : ROLE_SECOND,
+    handoffRemaining: decoded.handoffRemaining,
+    entryCount: closure[name]?.decisions,
+    lookupKey: (key) => lookup.get(key),
+    ...proof?.[name],
+  });
 }
 
 export async function buildStrategy({
@@ -660,10 +655,33 @@ async function verifyCommand(options) {
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }
 
+/** Proves one role, or both: each takes a core for minutes, so then each has a
+ * process of its own. A role's value is a lower bound on what its side can
+ * get, so two opposite ones are the value of the game. */
 async function proveCommand(options) {
-  const decoded = decodeStrategy(await readFile(options.input ?? 'assets/perfect-strategy.bin'));
-  const { proof } = JSON.parse(await readFile(options.manifest ?? 'data/perfect-strategy.manifest.json', 'utf8'));
-  process.stdout.write(`${JSON.stringify(proveStrategy(decoded, proof), null, 2)}\n`);
+  const input = options.input ?? 'assets/perfect-strategy.bin';
+  const manifest = options.manifest ?? 'data/perfect-strategy.manifest.json';
+  if (options.role !== undefined) {
+    if (!['first', 'second'].includes(options.role)) throw new Error('--role must be first or second.');
+    const { proof } = JSON.parse(await readFile(manifest, 'utf8'));
+    process.stdout.write(`${JSON.stringify(proveRole(decodeStrategy(await readFile(input)), proof, options.role))}\n`);
+    return;
+  }
+  const failed = new AbortController();
+  const [first, second] = await Promise.all(['first', 'second'].map(async (role) => {
+    try {
+      const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(import.meta.url), 'prove',
+        '--role', role, '--input', input, '--manifest', manifest], { signal: failed.signal });
+      return JSON.parse(stdout);
+    } catch (error) {
+      failed.abort();
+      throw error;
+    }
+  }));
+  if (first.rootValue !== -second.rootValue) {
+    throw new Error(`The roles do not prove one value: ${first.rootValue} and ${second.rootValue}.`);
+  }
+  process.stdout.write(`${JSON.stringify({ value: first.rootValue, first, second }, null, 2)}\n`);
 }
 
 // The options each command reads. Anything else is refused rather than
@@ -675,7 +693,7 @@ const COMMAND_OPTIONS = Object.freeze({
   build: ['oracle', 'oracle_book', 'exact_table', 'output', 'manifest', 'handoff_remaining', 'workers',
     'roles', 'source'],
   verify: ['input'],
-  prove: ['input', 'manifest'],
+  prove: ['input', 'manifest', 'role'],
 });
 
 export function parseArguments(argv) {

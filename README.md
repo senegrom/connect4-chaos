@@ -77,7 +77,7 @@ Perfect uses only proved results. The proofs, formats and verification commands 
 | `npm run test:browser` | Exercise the built application in a real Chromium browser. |
 | `npm run test:strength` | Score the shipped network and its search on positions with exactly one winning move; needs the model (`NEURAL_MODEL` or `NEURAL_MODEL_DOWNLOAD=1`). |
 | `npm run strategy:verify` | Check that the committed standard 6×7 strategy is closed: a legal move for every position it can meet, and no other. |
-| `npm run strategy:prove` | Prove every outcome that strategy stores by exact search, and with them the value of the game, in about six minutes. |
+| `npm run strategy:prove` | Prove every outcome that strategy stores by exact search, and with them the value of the game, in about four minutes on two cores. |
 | `npm run classic:verify` | Check the native classic solver's root values on small boards, including the published 4×4–4×6 values. |
 | `npm run classic:solve -- --rows R --columns C --connect 4` | Solve one classic board through 7×7 with the native engine; without the flags it solves standard 6×7. |
 | `npm run classic:policy:verify` | Generate and independently replay complete small policy references. |
