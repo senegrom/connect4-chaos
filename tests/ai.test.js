@@ -829,20 +829,24 @@ test('the Chaos table never changes a score or a move', () => {
 // Until December 2026 the table's keys held the whole line to a position, which
 // no other line shares: it was asked at every node, and saved nothing.
 test('the Chaos table saves nearly half of a search', () => {
-  let board = emptyBoard();
-  let currentPlayer = RED;
-  for (const move of '332433r2140') {
-    board = applyAction(board, move === 'r' ? { type: ACTION_ROTATE_CW } : { type: ACTION_DROP, column: Number(move) },
-      currentPlayer).board;
-    currentPlayer = engine.otherPlayer(currentPlayer);
+  // The second round, where r turns the board clockwise, saves a twentieth
+  // unless the best move of a shallower search is tried first.
+  for (const round of ['', '332433r2140']) {
+    let board = emptyBoard();
+    let currentPlayer = RED;
+    for (const move of round) {
+      board = applyAction(board, move === 'r' ? { type: ACTION_ROTATE_CW } : { type: ACTION_DROP, column: Number(move) },
+        currentPlayer).board;
+      currentPlayer = engine.otherPlayer(currentPlayer);
+    }
+    const start = position(board, { currentPlayer, chaosMode: true });
+    const { plain, cached } = assertTableChangesNothing(start, { aiPlayer: currentPlayer, maximumDepth: 5 });
+    assert.ok(cached.tableHits > 0);
+    assert.equal(plain.tableHits, 0);
+    assert.ok(cached.nodes < 0.7 * plain.nodes, `"${round}": ${cached.nodes} nodes with the table, ${plain.nodes} without`);
   }
-  const start = position(board, { currentPlayer, chaosMode: true });
-  const { plain, cached } = assertTableChangesNothing(start, { aiPlayer: currentPlayer, maximumDepth: 5 });
-  assert.ok(cached.tableHits > 0);
-  assert.equal(plain.tableHits, 0);
-  // Without its best move tried first, a position met again saves a twentieth.
-  assert.ok(cached.nodes < 0.7 * plain.nodes, `${cached.nodes} nodes with the table, ${plain.nodes} without`);
-  assert.throws(() => chooseMove(start, { difficulty: 'hard', useChaosTranspositionTable: 'yes' }), /must be a boolean/);
+  assert.throws(() => chooseMove(position(emptyBoard(), { chaosMode: true }),
+    { difficulty: 'hard', useChaosTranspositionTable: 'yes' }), /must be a boolean/);
 });
 
 // A repetition is worth it to the player who stands worse, so rounds like that
