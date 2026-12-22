@@ -825,41 +825,66 @@ test('the Chaos search scores a position as the plain search does', () => {
   assert.ok(decided > 25 && drawn > 25, `${decided} decided, ${drawn} drawn`);
 });
 
-// The score of a position hangs on the flips and rotations its search may still
-// extend, on how often the round has seen it and those it can be turned into,
-// and, once won or lost, on how far off the end is. A table key that forgets
-// one of them answers for another position. A repetition is worth it to the
-// player who stands worse, so rounds like that are looked for.
-test('the Chaos table never changes a score, whatever the round has seen', () => {
+/** The Chaos search with its table and without: the same score at the same
+ * depth, and the same move. Two columns equally far from the centre can tie,
+ * and then the order the search came to them decides. */
+function assertTableChangesNothing(start, options) {
+  const search = (useChaosTranspositionTable) => chooseMove(start, {
+    difficulty: 'hard', quiescenceDepth: 2, chaosExactEmptyThreshold: 0, useChaosTranspositionTable, ...options,
+  });
+  const plain = search(false);
+  const cached = search(true);
+  const label = JSON.stringify({ ...start, ...options });
+  assert.equal(cached.score, plain.score, label);
+  assert.equal(cached.depth, plain.depth, label);
+  assert.ok(engine.sameAction(cached.action, plain.action) || (cached.action.type === ACTION_DROP
+    && cached.action.column + plain.action.column === start.board[0].length - 1), label);
+  return { score: plain.score, saved: plain.nodes - cached.nodes };
+}
+
+// A table entry stands in for a search only where that search would find the
+// same: the position as often seen, and those it can be turned into; searched
+// as deep, with as many turns to extend; its score exact or a bound in the
+// right direction. A slip in any of them shows in few rounds, so these are the
+// boards and depths where it shows most.
+test('the Chaos table never changes a score or a move', () => {
+  for (const { shapes, maximumDepth, chaosTransformBudget, count } of [
+    { shapes: [[4, 4, 4], [4, 5, 4]], maximumDepth: 4, chaosTransformBudget: 0, count: 60 },
+    { shapes: [[4, 4, 3], [4, 4, 4], [3, 5, 4]], maximumDepth: 3, chaosTransformBudget: 2, count: 150 },
+  ]) {
+    const rounds = chaosRounds(31, shapes);
+    let saved = 0;
+    for (let searched = 0; searched < count; searched += 1) {
+      const { start, aiPlayer } = rounds.next().value;
+      saved += assertTableChangesNothing(start, { aiPlayer, maximumDepth, chaosTransformBudget }).saved;
+    }
+    assert.ok(saved > 0, `${saved} nodes saved`);
+  }
+  // Red can turn this board back to where it has been, by ways that pass the
+  // same positions a different number of times.
+  const counts = ['1:3x4:c3:h1:0000/1010/2212', '2:4x3:c3:h1:200/200/110/210', '1:3x4:c3:h1:0000/0011/2212',
+    '2:3x4:c3:h1:0000/0012/2211'].map((key) => [key, 1]);
+  const board = [[0, 0, 0, 0], [0, 0, RED, YELLOW], [YELLOW, YELLOW, RED, RED]];
+  assert.equal(counts.at(-1)[0], positionKey(board, YELLOW, 3, true));
+  assertTableChangesNothing({ board, currentPlayer: YELLOW, connect: 3, chaosMode: true, repetitionCounts: counts },
+    { aiPlayer: YELLOW, maximumDepth: 2, chaosTransformBudget: 4 });
+});
+
+// A repetition is worth it to the player who stands worse, so rounds like that
+// are looked for.
+test('the Chaos table keeps to what the round has seen', () => {
   const rounds = chaosRounds(77, [[5, 5, 4], [4, 4, 3], [5, 4, 4], [4, 6, 4], [3, 4, 3]]);
   let history = 0;
-  let decided = 0;
-  let saved = 0;
-  for (let searched = 0; searched < 60;) {
+  for (let searched = 0; searched < 40;) {
     const { round, start, aiPlayer } = rounds.next().value;
-    const search = (repetitionCounts, table) => chooseMove({ ...start, repetitionCounts }, {
-      difficulty: 'hard', aiPlayer, maximumDepth: 3, chaosTransformBudget: 1 + (round % 4), quiescenceDepth: 2,
-      chaosExactEmptyThreshold: 0, useChaosTranspositionTable: table,
-    });
-    const unseen = search([], false).score;
-    const standsWorse = aiPlayer === start.currentPlayer ? unseen < 0 : unseen > 0;
-    if (!standsWorse && round % 7 !== 0) continue;
+    const options = { aiPlayer, maximumDepth: 3, chaosTransformBudget: 1 + (round % 4) };
+    const unseen = chooseMove({ ...start, repetitionCounts: [] }, {
+      difficulty: 'hard', quiescenceDepth: 2, chaosExactEmptyThreshold: 0, ...options }).score;
+    if (aiPlayer === start.currentPlayer ? unseen >= 0 : unseen <= 0) continue;
     searched += 1;
-    const label = JSON.stringify({ round, ...start, aiPlayer });
-    const plain = search(start.repetitionCounts, false);
-    const cached = search(start.repetitionCounts, true);
-    assert.equal(cached.score, plain.score, label);
-    assert.equal(cached.depth, plain.depth, label);
-    // Two columns equally far from the centre can tie, and then the order the
-    // search came to them decides.
-    assert.ok(engine.sameAction(cached.action, plain.action) || (cached.action.type === ACTION_DROP
-      && cached.action.column + plain.action.column === start.board[0].length - 1), label);
-    if (unseen !== plain.score) history += 1;
-    if (Math.abs(plain.score) > 9_000_000) decided += 1;
-    saved += plain.nodes - cached.nodes;
+    if (assertTableChangesNothing(start, options).score !== unseen) history += 1;
   }
-  assert.ok(history > 15 && decided > 3 && saved > 0,
-    `${history} scores hang on the history, ${decided} are decided, ${saved} nodes saved`);
+  assert.ok(history > 15, `only ${history} scores hang on the history`);
 });
 
 test('Perfect AI rejects configurable and Chaos positions rather than using a heuristic fallback', () => {

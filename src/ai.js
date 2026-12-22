@@ -295,16 +295,16 @@ function repetitionStateId(context, key) {
 }
 
 /**
- * The table key of a Chaos position: all its score depends on, besides the
- * depth and what is the same for the whole search. `repetitions` counts how
- * often each position it can be turned into has been seen, itself included
+ * The table key of a Chaos position, which is all its score depends on besides
+ * how deep it was searched: the position, and how often the round and the line
+ * to it have seen each one it can be turned into, itself included
  * (withRepetition). Most positions have just been dropped into and are alone
- * in it.
+ * there.
  */
-function chaosTableKey(key, transformDepth, repetitions, context) {
+function chaosTableKey(key, repetitions, context) {
   const seen = repetitions.size === 1 ? ''
     : Array.from(repetitions, ([other, count]) => `${repetitionStateId(context, other)}:${count}`).sort().join();
-  return `${key}|t${transformDepth}|r${seen}`;
+  return `${key}|r${seen}`;
 }
 
 function tableActionToBoard(action, tablePosition) {
@@ -601,15 +601,16 @@ function minimax(
   const alphaOriginal = alpha;
   const betaOriginal = beta;
   const tableKey = context.useTranspositionTable
-    ? chaosTableKey(key, transformDepth, repetitions, context)
+    ? chaosTableKey(key, repetitions, context)
     : null;
   const cached = tableKey ? context.transpositionTable.get(tableKey) : null;
 
   if (cached) {
     context.tableHits += 1;
-    // Only a score searched to this very depth, as far from the root - which
-    // won and lost scores count - stands in for the search: then the table
-    // saves time and never changes a score.
+    // Only a score that was searched just as deep, as far from the root,
+    // stands in for the search: then the table saves time and never changes a
+    // score. The two depths say how many flips and rotations the search may
+    // still extend, and a won or lost score counts the plies from the root.
     if (cached.depth === dropDepth && cached.ply === ply) {
       if (cached.flag === 'exact') return cached.score;
       if (cached.flag === 'lower') alpha = Math.max(alpha, cached.score);
