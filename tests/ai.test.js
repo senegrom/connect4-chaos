@@ -671,46 +671,199 @@ test('a certified Chaos policy move bypasses bounded search without claiming a s
   assert.deepEqual(progress[0].action, result.action);
 });
 
-test('Chaos transposition caching preserves fixed-depth results and includes repetition history', () => {
-  const board = emptyBoard();
-  const searchPosition = position(board, {
-    currentPlayer: RED,
-    chaosMode: true,
+/** Rounds of Chaos on small boards, a few turns of the board after the last
+ * drop. The last is a flip, which the next flip undoes, and two rounds in three
+ * have been everywhere twice, so that it draws. */
+function* chaosRounds(seed, shapes) {
+  let state = seed;
+  const random = (limit) => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    return (state >>> 16) % limit;
+  };
+  for (let round = 0; ; round += 1) {
+    const [rows, cols, connect] = shapes[round % shapes.length];
+    let board = emptyBoard(rows, cols);
+    let currentPlayer = RED;
+    const counts = new Map([[positionKey(board, currentPlayer, connect, true), 1]]);
+    const drops = 3 + random(rows * cols - 5);
+    let live = true;
+    for (let ply = 0; live && ply < drops + 4; ply += 1) {
+      const actions = legalActions(board, true).filter(({ type }) => (type === ACTION_DROP) === (ply < drops));
+      const action = ply === drops + 3 ? { type: ACTION_FLIP } : actions[random(actions.length)];
+      const applied = applyAction(board, action, currentPlayer);
+      live = engine.resolveActionOutcome(applied.board, connect, currentPlayer, action.type,
+        action.type === ACTION_DROP ? applied : null).status === 'playing';
+      board = applied.board;
+      currentPlayer = engine.otherPlayer(currentPlayer);
+      const key = positionKey(board, currentPlayer, connect, true);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      live &&= counts.get(key) < 3;
+    }
+    if (!live) continue;
+    if (round % 3 > 0) for (const key of counts.keys()) counts.set(key, 2);
+    yield { round, start: { board, currentPlayer, connect, chaosMode: true, repetitionCounts: [...counts] },
+      aiPlayer: round % 2 === 0 ? currentPlayer : engine.otherPlayer(currentPlayer) };
+  }
+}
+
+// The Chaos search as its rules read, with none of what makes it fast: every
+// action of every position, in no order, nothing cut off and nothing kept. A
+// drop uses up one of `drops`; a turn uses up one of `turns`, or a drop once
+// they are gone. Where the drops run out it goes on only while the opponent
+// threatens to win at once, and only with moves that stop it.
+function plainChaosScore({ start, aiPlayer, drops, turns, quiet }) {
+  const { connect } = start;
+  const counts = new Map(start.repetitionCounts);
+  const wonAt = (winner, ply) => (winner === aiPlayer ? 10_000_000 - ply : ply - 10_000_000);
+  const winsNow = (board, player) => immediateWinningActions(board, player, connect, true);
+  const best = (player, scores) => (player === aiPlayer ? Math.max(...scores) : Math.min(...scores));
+
+  // Each action's score: the round's result, 0 for a third repetition, or what
+  // `goOn` makes of the position it leads to (null to leave the action out).
+  const scoresOf = (board, player, ply, goOn) => legalActions(board, true).flatMap((action) => {
+    const applied = applyAction(board, action, player);
+    const { status, winner } = engine.resolveActionOutcome(applied.board, connect, player, action.type,
+      action.type === ACTION_DROP ? applied : null);
+    if (status === 'won') return [wonAt(winner, ply)];
+    if (status === 'draw') return [0];
+    const key = positionKey(applied.board, engine.otherPlayer(player), connect, true);
+    const seen = (counts.get(key) ?? 0) + 1;
+    if (seen >= 3) return [0];
+    counts.set(key, seen);
+    const score = goOn(applied.board, action);
+    counts.set(key, seen - 1);
+    return score === null ? [] : [score];
   });
-  searchPosition.repetitionCounts.push([
-    positionKey(emptyBoard(7, 6), YELLOW, 4, true),
-    2,
-  ]);
-  const common = {
-    difficulty: 'brutal',
-    aiPlayer: RED,
-    maximumDepth: 6,
-    quiescenceDepth: 2,
-    chaosExactEmptyThreshold: 0,
+
+  const quietScore = (board, player, ply, left) => {
+    const opponent = engine.otherPlayer(player);
+    if (winsNow(board, player).length > 0) return wonAt(player, ply);
+    const threats = winsNow(board, opponent);
+    if (threats.length === 0 || left === 0) {
+      const threatened = threats.filter(({ type }) => type === ACTION_DROP).length;
+      return evaluation.evaluateWithThreatCounts(board, connect, aiPlayer,
+        player === aiPlayer ? 0 : threatened, player === aiPlayer ? threatened : 0);
+    }
+    const scores = scoresOf(board, player, ply, (next) => (
+      winsNow(next, opponent).length > 0 ? null : quietScore(next, opponent, ply + 1, left - 1)));
+    return scores.length > 0 ? best(player, scores) : wonAt(opponent, ply + 1);
   };
 
-  const cached = chooseMove(searchPosition, {
-    ...common,
-    useChaosTranspositionTable: true,
-  });
-  const uncached = chooseMove(searchPosition, {
-    ...common,
-    useChaosTranspositionTable: false,
-  });
+  const score = (board, player, ply, dropsLeft, turnsLeft) => {
+    if (dropsLeft <= 0) return quietScore(board, player, ply, quiet);
+    return best(player, scoresOf(board, player, ply, (next, { type }) => {
+      const turned = type !== ACTION_DROP && turnsLeft > 0;
+      return score(next, engine.otherPlayer(player), ply + 1, dropsLeft - (turned ? 0 : 1), turnsLeft - (turned ? 1 : 0));
+    }));
+  };
+  return score(start.board, start.currentPlayer, 0, drops, turns);
+}
 
-  assert.deepEqual(cached.action, uncached.action);
-  assert.equal(cached.score, uncached.score);
-  assert.equal(cached.depth, uncached.depth);
-  assert.ok(cached.tableHits > 0);
-  assert.equal(uncached.tableHits, 0);
-  assert.ok(cached.nodes <= uncached.nodes);
-  assert.throws(
-    () => chooseMove(searchPosition, {
-      ...common,
-      useChaosTranspositionTable: 'yes',
-    }),
-    /must be a boolean/,
-  );
+test('the Chaos search scores a position as the plain search does', () => {
+  const rounds = chaosRounds(2026, [[4, 4, 3], [4, 3, 3], [4, 4, 4], [3, 5, 4]]);
+  let decided = 0;
+  let drawn = 0;
+  for (let compared = 0; compared < 200; compared += 1) {
+    const { round, start, aiPlayer } = rounds.next().value;
+    const turns = round % 3;
+    const result = chooseMove(start, {
+      difficulty: 'hard', aiPlayer, maximumDepth: 1 + (round % 2), chaosTransformBudget: turns, quiescenceDepth: 2,
+      chaosExactEmptyThreshold: 0,
+    });
+    // `depth` is the last one searched: a round won or lost before it ends the
+    // deepening, and a turn as the best move is looked at one deeper.
+    const expected = plainChaosScore({ start, aiPlayer, drops: result.depth, turns, quiet: 2 });
+    assert.equal(result.score, expected, JSON.stringify({ round, ...start, aiPlayer }));
+    if (Math.abs(expected) > 9_000_000) decided += 1;
+    if (expected === 0) drawn += 1;
+  }
+  assert.ok(decided > 25 && drawn > 25, `${decided} decided, ${drawn} drawn`);
+});
+
+/** The Chaos search with its table and without: the same score at the same
+ * depth, and the same move. Two columns equally far from the centre can tie,
+ * and then the order the search came to them decides. */
+function assertTableChangesNothing(start, options) {
+  const search = (useChaosTranspositionTable) => chooseMove(start, {
+    difficulty: 'hard', quiescenceDepth: 2, chaosExactEmptyThreshold: 0, useChaosTranspositionTable, ...options,
+  });
+  const plain = search(false);
+  const cached = search(true);
+  const label = JSON.stringify({ ...start, ...options });
+  assert.equal(cached.score, plain.score, label);
+  assert.equal(cached.depth, plain.depth, label);
+  assert.ok(engine.sameAction(cached.action, plain.action) || (cached.action.type === ACTION_DROP
+    && cached.action.column + plain.action.column === start.board[0].length - 1), label);
+  return { score: plain.score, plain, cached };
+}
+
+// A table entry stands in for a search only where that search would find the
+// same: the position as often seen, and those it can be turned into; searched
+// as deep, with as many turns to extend; its score exact or a bound in the
+// right direction. A slip in any of them shows in few rounds, so these are the
+// boards and depths where it shows most.
+test('the Chaos table never changes a score or a move', () => {
+  for (const { shapes, maximumDepth, chaosTransformBudget, count } of [
+    { shapes: [[4, 4, 4], [4, 5, 4]], maximumDepth: 4, chaosTransformBudget: 0, count: 60 },
+    { shapes: [[4, 4, 3], [4, 4, 4], [3, 5, 4]], maximumDepth: 3, chaosTransformBudget: 2, count: 150 },
+  ]) {
+    const rounds = chaosRounds(31, shapes);
+    let saved = 0;
+    for (let searched = 0; searched < count; searched += 1) {
+      const { start, aiPlayer } = rounds.next().value;
+      const { plain, cached } = assertTableChangesNothing(start, { aiPlayer, maximumDepth, chaosTransformBudget });
+      saved += plain.nodes - cached.nodes;
+    }
+    assert.ok(saved > 0, `${saved} nodes saved`);
+  }
+  // Red can turn this board back to where it has been, by ways that pass the
+  // same positions a different number of times.
+  const counts = ['1:3x4:c3:h1:0000/1010/2212', '2:4x3:c3:h1:200/200/110/210', '1:3x4:c3:h1:0000/0011/2212',
+    '2:3x4:c3:h1:0000/0012/2211'].map((key) => [key, 1]);
+  const board = [[0, 0, 0, 0], [0, 0, RED, YELLOW], [YELLOW, YELLOW, RED, RED]];
+  assert.equal(counts.at(-1)[0], positionKey(board, YELLOW, 3, true));
+  assertTableChangesNothing({ board, currentPlayer: YELLOW, connect: 3, chaosMode: true, repetitionCounts: counts },
+    { aiPlayer: YELLOW, maximumDepth: 2, chaosTransformBudget: 4 });
+});
+
+// Until December 2026 the table's keys held the whole line to a position, which
+// no other line shares: it was asked at every node, and saved nothing.
+test('the Chaos table saves nearly half of a search', () => {
+  // The second round, where r turns the board clockwise, saves a twentieth
+  // unless the best move of a shallower search is tried first.
+  for (const round of ['', '332433r2140']) {
+    let board = emptyBoard();
+    let currentPlayer = RED;
+    for (const move of round) {
+      board = applyAction(board, move === 'r' ? { type: ACTION_ROTATE_CW } : { type: ACTION_DROP, column: Number(move) },
+        currentPlayer).board;
+      currentPlayer = engine.otherPlayer(currentPlayer);
+    }
+    const start = position(board, { currentPlayer, chaosMode: true });
+    const { plain, cached } = assertTableChangesNothing(start, { aiPlayer: currentPlayer, maximumDepth: 5 });
+    assert.ok(cached.tableHits > 0);
+    assert.equal(plain.tableHits, 0);
+    assert.ok(cached.nodes < 0.7 * plain.nodes, `"${round}": ${cached.nodes} nodes with the table, ${plain.nodes} without`);
+  }
+  assert.throws(() => chooseMove(position(emptyBoard(), { chaosMode: true }),
+    { difficulty: 'hard', useChaosTranspositionTable: 'yes' }), /must be a boolean/);
+});
+
+// A repetition is worth it to the player who stands worse, so rounds like that
+// are looked for.
+test('the Chaos table keeps to what the round has seen', () => {
+  const rounds = chaosRounds(77, [[5, 5, 4], [4, 4, 3], [5, 4, 4], [4, 6, 4], [3, 4, 3]]);
+  let history = 0;
+  for (let searched = 0; searched < 40;) {
+    const { round, start, aiPlayer } = rounds.next().value;
+    const options = { aiPlayer, maximumDepth: 3, chaosTransformBudget: 1 + (round % 4) };
+    const unseen = chooseMove({ ...start, repetitionCounts: [] }, {
+      difficulty: 'hard', quiescenceDepth: 2, chaosExactEmptyThreshold: 0, ...options }).score;
+    if (aiPlayer === start.currentPlayer ? unseen >= 0 : unseen <= 0) continue;
+    searched += 1;
+    if (assertTableChangesNothing(start, options).score !== unseen) history += 1;
+  }
+  assert.ok(history > 15, `only ${history} scores hang on the history`);
 });
 
 test('Perfect AI rejects configurable and Chaos positions rather than using a heuristic fallback', () => {
