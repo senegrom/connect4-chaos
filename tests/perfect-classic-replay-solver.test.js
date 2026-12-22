@@ -71,7 +71,8 @@ test('a replay repeats the search its catalog entry records', async () => {
   for (const [rows, columns] of [[4, 5], [5, 4], [7, 4]]) {
     for (const entry of policies.filter((policy) => policy.rows === rows && policy.columns === columns)) {
       const policy = decodePerfectClassicRecords(await readFile(new URL(entry.file, catalog)), entry);
-      assert.deepEqual(replayPerfectClassicPolicy(policy), entry.replay, entry.file);
+      assert.deepEqual(replayPerfectClassicPolicy(policy, { exactTableBits: entry.replay.exactTableBits }), entry.replay,
+        entry.file);
     }
   }
 });

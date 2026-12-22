@@ -95,7 +95,7 @@ A replay on its own proves a lower bound: the policy forces at least its stored 
 
 What the replay does not re-establish is that each stored move is the best available after an opponent's mistake. A stored outcome must equal what the policy forces from that position, but a lower outcome paired with a weaker move would pass too; that every stored move is optimal rests on the native generator's exact search.
 
-The replay exact solver uses a fixed-size direct-mapped transposition table. Replacement collisions can increase work but cannot create false hits. Memory is deterministic, and a configured node limit fails the proof rather than weakening it. It keeps the board in two 32-bit numbers: with BigInt the same search took three hours for the largest policy, and the gate now replays all 28 in about MINUTES minutes on four workers. `tests/perfect-classic-replay-solver.test.js` holds it to the page's own classic solver on every board size and connect length.
+The replay exact solver uses a fixed-size direct-mapped transposition table. Replacement collisions can increase work but cannot create false hits. Memory is deterministic, and a configured node limit fails the proof rather than weakening it. It keeps the board in two 32-bit numbers: with BigInt the same search took three hours for the largest policy, and the gate now replays all 28 in about six minutes on four workers. `tests/perfect-classic-replay-solver.test.js` holds it to the page's own classic solver on every board size and connect length.
 
 Useful commands:
 

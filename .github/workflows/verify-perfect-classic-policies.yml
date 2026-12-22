@@ -1,14 +1,14 @@
 name: Verify perfect classic policies
 
 # Called by CI, so a failed or cancelled replay blocks Pages. Everything but
-# the replay runs on every push and costs seconds; the replay itself takes
-# four cores for MINUTES minutes, so it is skipped when some earlier run has already replayed
-# these exact bytes. The skip is keyed on content - the catalog, the code that
-# checks it, and this file - never on which paths a push happened to touch.
-# Do not weaken that into a changed-path skip: a cancelled policy run
-# followed by a documentation push would publish a still-unverified catalog,
-# whereas a content key can only be satisfied by a replay that finished.
-# Manual runs remain available.
+# the replay runs on every push and costs seconds; the replay itself keeps
+# four cores busy for minutes, so it is skipped when some earlier run has
+# already replayed these exact bytes. The skip is keyed on content - the
+# catalog, the code that checks it, and this file - never on which paths a
+# push happened to touch. Do not weaken that into a changed-path skip: a
+# cancelled policy run followed by a documentation push would publish a
+# still-unverified catalog, whereas a content key can only be satisfied by a
+# replay that finished. Manual runs remain available.
 on:
   workflow_call:
   workflow_dispatch:

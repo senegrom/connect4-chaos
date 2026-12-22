@@ -52,10 +52,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 7917,
-        "exactTableHits": 1315,
-        "exactTableStores": 5303,
-        "exactTableCollisions": 0,
+        "exactNodes": 8329,
+        "exactTableHits": 1438,
+        "exactTableStores": 5559,
+        "exactTableCollisions": 1051,
         "exactTableBits": 22
       }
     },
@@ -109,10 +109,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 11115,
-        "exactTableHits": 1878,
-        "exactTableStores": 7400,
-        "exactTableCollisions": 0,
+        "exactNodes": 11725,
+        "exactTableHits": 2030,
+        "exactTableStores": 7778,
+        "exactTableCollisions": 1577,
         "exactTableBits": 22
       }
     },
@@ -166,10 +166,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 38798,
-        "exactTableHits": 6463,
-        "exactTableStores": 26346,
-        "exactTableCollisions": 1396,
+        "exactNodes": 42214,
+        "exactTableHits": 6867,
+        "exactTableStores": 28665,
+        "exactTableCollisions": 13349,
         "exactTableBits": 22
       }
     },
@@ -223,10 +223,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 104699,
-        "exactTableHits": 21455,
-        "exactTableStores": 69671,
-        "exactTableCollisions": 4628,
+        "exactNodes": 121367,
+        "exactTableHits": 23204,
+        "exactTableStores": 80882,
+        "exactTableCollisions": 47463,
         "exactTableBits": 22
       }
     },
@@ -280,10 +280,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 674084,
-        "exactTableHits": 151786,
-        "exactTableStores": 451620,
-        "exactTableCollisions": 192225,
+        "exactNodes": 730239,
+        "exactTableHits": 147919,
+        "exactTableStores": 489697,
+        "exactTableCollisions": 379425,
         "exactTableBits": 22
       }
     },
@@ -337,10 +337,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 560489,
-        "exactTableHits": 106809,
-        "exactTableStores": 374271,
-        "exactTableCollisions": 153360,
+        "exactNodes": 598596,
+        "exactTableHits": 114983,
+        "exactTableStores": 400536,
+        "exactTableCollisions": 302261,
         "exactTableBits": 22
       }
     },
@@ -394,10 +394,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 9714737,
-        "exactTableHits": 2484038,
-        "exactTableStores": 6209116,
-        "exactTableCollisions": 4953461,
+        "exactNodes": 11313897,
+        "exactTableHits": 2789262,
+        "exactTableStores": 7258510,
+        "exactTableCollisions": 6766509,
         "exactTableBits": 22
       }
     },
@@ -451,10 +451,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 3455720,
-        "exactTableHits": 745753,
-        "exactTableStores": 2278265,
-        "exactTableCollisions": 1575120,
+        "exactNodes": 3402883,
+        "exactTableHits": 737385,
+        "exactTableStores": 2238335,
+        "exactTableCollisions": 1926256,
         "exactTableBits": 22
       }
     },
@@ -508,10 +508,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 35757,
-        "exactTableHits": 5760,
-        "exactTableStores": 24796,
-        "exactTableCollisions": 794,
+        "exactNodes": 36733,
+        "exactTableHits": 6050,
+        "exactTableStores": 25483,
+        "exactTableCollisions": 4489,
         "exactTableBits": 22
       }
     },
@@ -565,10 +565,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 73340,
-        "exactTableHits": 12566,
-        "exactTableStores": 49554,
-        "exactTableCollisions": 2139,
+        "exactNodes": 74902,
+        "exactTableHits": 13000,
+        "exactTableStores": 50709,
+        "exactTableCollisions": 9447,
         "exactTableBits": 22
       }
     },
@@ -622,10 +622,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 260773,
-        "exactTableHits": 49188,
-        "exactTableStores": 178489,
-        "exactTableCollisions": 57845,
+        "exactNodes": 273597,
+        "exactTableHits": 49826,
+        "exactTableStores": 187505,
+        "exactTableCollisions": 94197,
         "exactTableBits": 22
       }
     },
@@ -679,10 +679,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 955620,
-        "exactTableHits": 206467,
-        "exactTableStores": 639928,
-        "exactTableCollisions": 261361,
+        "exactNodes": 1045898,
+        "exactTableHits": 212454,
+        "exactTableStores": 703247,
+        "exactTableCollisions": 450513,
         "exactTableBits": 22
       }
     },
@@ -736,10 +736,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 5484811,
-        "exactTableHits": 1120298,
-        "exactTableStores": 3684507,
-        "exactTableCollisions": 2762637,
+        "exactNodes": 4811615,
+        "exactTableHits": 964796,
+        "exactTableStores": 3254372,
+        "exactTableCollisions": 2550458,
         "exactTableBits": 22
       }
     },
@@ -793,10 +793,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 11122652,
-        "exactTableHits": 2367322,
-        "exactTableStores": 7389072,
-        "exactTableCollisions": 5928764,
+        "exactNodes": 10479433,
+        "exactTableHits": 2243209,
+        "exactTableStores": 6986017,
+        "exactTableCollisions": 6008420,
         "exactTableBits": 22
       }
     },
@@ -850,10 +850,10 @@
         "terminalAiWins": 418,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 25962606,
-        "exactTableHits": 5228978,
-        "exactTableStores": 17132819,
-        "exactTableCollisions": 13718507,
+        "exactNodes": 20391821,
+        "exactTableHits": 4228331,
+        "exactTableStores": 13420658,
+        "exactTableCollisions": 11284040,
         "exactTableBits": 23
       }
     },
@@ -907,10 +907,10 @@
         "terminalAiWins": 374,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 262649524,
-        "exactTableHits": 68754091,
-        "exactTableStores": 162744855,
-        "exactTableCollisions": 155664274,
+        "exactNodes": 158777712,
+        "exactTableHits": 39844401,
+        "exactTableStores": 101219743,
+        "exactTableCollisions": 97210707,
         "exactTableBits": 23
       }
     },
@@ -964,10 +964,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 291931,
-        "exactTableHits": 50750,
-        "exactTableStores": 201449,
-        "exactTableCollisions": 18439,
+        "exactNodes": 312483,
+        "exactTableHits": 53692,
+        "exactTableStores": 215313,
+        "exactTableCollisions": 82501,
         "exactTableBits": 22
       }
     },
@@ -1021,10 +1021,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 495335,
-        "exactTableHits": 86243,
-        "exactTableStores": 337235,
-        "exactTableCollisions": 42244,
+        "exactNodes": 539488,
+        "exactTableHits": 93288,
+        "exactTableStores": 366955,
+        "exactTableCollisions": 156098,
         "exactTableBits": 22
       }
     },
@@ -1078,10 +1078,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 2470305,
-        "exactTableHits": 507168,
-        "exactTableStores": 1694724,
-        "exactTableCollisions": 831890,
+        "exactNodes": 2872143,
+        "exactTableHits": 596280,
+        "exactTableStores": 1951135,
+        "exactTableCollisions": 1288977,
         "exactTableBits": 22
       }
     },
@@ -1135,10 +1135,10 @@
         "terminalAiWins": 0,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 2585601,
-        "exactTableHits": 500785,
-        "exactTableStores": 1774082,
-        "exactTableCollisions": 1122740,
+        "exactNodes": 3484401,
+        "exactTableHits": 721377,
+        "exactTableStores": 2346376,
+        "exactTableCollisions": 1758183,
         "exactTableBits": 22
       }
     },
@@ -1192,10 +1192,10 @@
         "terminalAiWins": 529,
         "terminalAiLosses": 2,
         "terminalDraws": 0,
-        "exactNodes": 79642021,
-        "exactTableHits": 19101947,
-        "exactTableStores": 52043814,
-        "exactTableCollisions": 44102753,
+        "exactNodes": 100445692,
+        "exactTableHits": 23986915,
+        "exactTableStores": 65186320,
+        "exactTableCollisions": 57100194,
         "exactTableBits": 23
       }
     },
@@ -1249,10 +1249,10 @@
         "terminalAiWins": 1896,
         "terminalAiLosses": 0,
         "terminalDraws": 0,
-        "exactNodes": 93500308,
-        "exactTableHits": 20613450,
-        "exactTableStores": 61245477,
-        "exactTableCollisions": 53627638,
+        "exactNodes": 99089211,
+        "exactTableHits": 21309555,
+        "exactTableStores": 64831483,
+        "exactTableCollisions": 57156439,
         "exactTableBits": 23
       }
     },
