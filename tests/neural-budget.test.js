@@ -97,9 +97,6 @@ async function harness(t, { failAt = 1, cpuMs = 50, gpuBatchSize = 1, gpuMs = 1,
   return { network, position, client, terminated, gpuFailures, elapsed: () => elapsed,
     calls: () => ({ gpu: gpuCalls, cpu: cpuCalls, gpuBatchSizes, gpuBatches, cpuBoards }),
     // One request as the page makes it, reporting whatever it ends with.
-    // Every move but a repeated question starts with nothing remembered:
-    // these searches put the same board to the network each time, and the
-    // memory a network keeps of its last search would answer it for free.
     async request({ controller = new AbortController(), isCurrent = () => !controller.signal.aborted } = {}) {
       const outcome = {};
       await appContext.runNeuralRequest({ controller, position }, {
@@ -109,6 +106,9 @@ async function harness(t, { failAt = 1, cpuMs = 50, gpuBatchSize = 1, gpuMs = 1,
       });
       return outcome;
     },
+    // One move. Every one searches the same board, and what the network keeps of
+    // its last search would answer all of it, so that is forgotten first unless
+    // it is `remembered`.
     async run({ shouldStop = () => false, remembered = false } = {}) {
       if (!remembered) network.memory?.clear();
       let result;

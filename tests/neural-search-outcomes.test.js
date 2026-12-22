@@ -277,13 +277,14 @@ for (const name of Object.keys(SCENARIOS)) {
     const mover = otherPlayer(position.currentPlayer);
     assert.equal(result.actionNetworkOutcomes.length, result.actions.length);
     result.actions.forEach((action, index) => {
-      // Never tried, or decided by the rules before the network was asked. One
-      // decided later, by the replies below it, keeps what the network said.
-      if (result.visits[index] === 0
-          || (result.terminalValues[index] !== null && result.actionNetworkOutcomes[index] === null)) {
-        assert.equal(result.actionNetworkOutcomes[index], null, `action ${index}`);
+      // The network never saw a position no simulation tried, or one the rules
+      // decided first. One decided later, by the replies below it, keeps what
+      // the network said.
+      if (result.actionNetworkOutcomes[index] === null) {
+        assert.ok(result.visits[index] === 0 || result.terminalValues[index] !== null, `action ${index}`);
         return;
       }
+      assert.ok(result.visits[index] > 0, `action ${index}`);
       const { board } = applyAction(position.board, action, position.currentPlayer);
       const repeated = counts.get(positionKey(board, mover, position.connect, position.chaosMode)) ?? 0;
       const { value } = network ? network(board) : standIn(board, mover, repeated);
