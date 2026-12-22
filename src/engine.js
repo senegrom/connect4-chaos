@@ -7,6 +7,11 @@ export const ACTION_FLIP = 'flip';
 export const ACTION_ROTATE_CW = 'rotateCW';
 export const ACTION_ROTATE_CCW = 'rotateCCW';
 
+/** The three moves of Chaos besides a drop, as frozen actions, in the order
+ * transformLineOwners() answers for them. */
+export const TRANSFORMS = Object.freeze([ACTION_FLIP, ACTION_ROTATE_CW, ACTION_ROTATE_CCW]
+  .map((type) => Object.freeze({ type })));
+
 const DIRECTIONS = Object.freeze([
   [0, 1],
   [1, 0],
@@ -70,9 +75,11 @@ export function supportsPerfectChaosConfig(rows, cols, connect, chaosMode = fals
 
 /**
  * Whether a round may start on this shape with Perfect play. A certificate
- * covers the positions reachable from its own empty board; the transposed
- * empty board is a different starting position it never saw, even though
- * rotations into that orientation during a round are covered.
+ * covers the positions reachable from its own empty board. That takes in the
+ * board on its side during a round, and the empty one too when the AI is to
+ * move there: its opponent may open by rotating. No certificate has the
+ * empty board on its side with the opponent to move, so a round that starts
+ * there is covered in one role only, and is not offered.
  */
 export function supportsPerfectChaosStart(rows, cols, connect, chaosMode = false) {
   return chaosMode === true
@@ -164,31 +171,29 @@ export function isBoardFull(board) {
   return board.every((row) => row.every((cell) => cell !== EMPTY));
 }
 
-function applyGravity(board) {
-  const nextBoard = cloneBoard(board);
-  const { rows, cols } = boardDimensions(nextBoard);
+// A flip and a rotation stack each new column from the bottom, in the order in
+// which its pieces reach it: that is the turned board after gravity, without
+// the two copies it takes to turn first and let the pieces fall afterwards.
+// The searches turn a board several times for every position they look at.
 
+/** The board turned upside down, its pieces fallen. */
+export function flipBoard(board) {
+  const { rows, cols } = boardDimensions(board);
+  const flipped = createBoard(rows, cols);
   for (let column = 0; column < cols; column += 1) {
-    const pieces = [];
-    for (let row = 0; row < rows; row += 1) {
-      if (nextBoard[row][column] !== EMPTY) pieces.push(nextBoard[row][column]);
-      nextBoard[row][column] = EMPTY;
-    }
-
-    let writeRow = rows - 1;
-    for (let index = pieces.length - 1; index >= 0; index -= 1) {
-      nextBoard[writeRow][column] = pieces[index];
-      writeRow -= 1;
+    let bottom = rows - 1;
+    for (let row = 0; row < rows; row += 1) {         // the top row lands first
+      const cell = board[row][column];
+      if (cell === EMPTY) continue;
+      flipped[bottom][column] = cell;
+      bottom -= 1;
     }
   }
-
-  return nextBoard;
+  return flipped;
 }
 
-export function flipBoard(board) {
-  return applyGravity([...cloneBoard(board)].reverse());
-}
-
+/** The board after a quarter turn, clockwise (1) or counter-clockwise (-1), its
+ * pieces fallen: rows become columns. */
 export function rotateBoard(board, direction) {
   if (direction !== 1 && direction !== -1) {
     throw new RangeError('Rotation direction must be 1 (clockwise) or -1 (counter-clockwise).');
@@ -196,18 +201,20 @@ export function rotateBoard(board, direction) {
 
   const { rows, cols } = boardDimensions(board);
   const rotated = createBoard(cols, rows);
-
   for (let row = 0; row < rows; row += 1) {
-    for (let column = 0; column < cols; column += 1) {
-      if (direction === 1) {
-        rotated[column][rows - 1 - row] = board[row][column];
-      } else {
-        rotated[cols - 1 - column][row] = board[row][column];
-      }
+    // Clockwise, the top row becomes the last column and each row's right end
+    // the bottom; counter-clockwise, the first column and its left end.
+    const target = direction === 1 ? rows - 1 - row : row;
+    const lowest = direction === 1 ? cols - 1 : 0;
+    let bottom = cols - 1;
+    for (let step = 0; step < cols; step += 1) {
+      const cell = board[row][lowest - direction * step];
+      if (cell === EMPTY) continue;
+      rotated[bottom][target] = cell;
+      bottom -= 1;
     }
   }
-
-  return applyGravity(rotated);
+  return rotated;
 }
 
 export function applyAction(board, action, player) {
@@ -317,6 +324,46 @@ export function winningCells(board, player, connect) {
   return [...cells].map((cell) => cell.split(',').map(Number));
 }
 
+/** Which colours have a line of `connect`: bit 1 Red, bit 2 Yellow. One scan
+ * from each run's first cell, stopping once both colours have one. */
+export function lineOwners(board, connect) {
+  const rows = board.length;
+  const cols = board[0].length;
+  let owners = 0;
+  for (let row = 0; row < rows; row += 1) {
+    const cells = board[row];
+    for (let column = 0; column < cols; column += 1) {
+      const player = cells[column];
+      if (player === EMPTY || (owners & player) !== 0) continue;
+      for (const [rowStep, columnStep] of DIRECTIONS) {
+        const lastRow = row + rowStep * (connect - 1);
+        const lastColumn = column + columnStep * (connect - 1);
+        if (lastRow >= rows || lastColumn < 0 || lastColumn >= cols) continue;
+        let length = 1;
+        while (length < connect && board[row + rowStep * length][column + columnStep * length] === player) {
+          length += 1;
+        }
+        if (length === connect) {
+          owners |= player;
+          break;
+        }
+      }
+      if (owners === (RED | YELLOW)) return owners;
+    }
+  }
+  return owners;
+}
+
+/**
+ * Who has a line after each of TRANSFORMS, as lineOwners() says it. A colour
+ * alone there has won, whoever turned the board; when both have a line, the
+ * player who turned it has lost.
+ */
+export function transformLineOwners(board, connect) {
+  return [flipBoard(board), rotateBoard(board, 1), rotateBoard(board, -1)]
+    .map((turned) => lineOwners(turned, connect));
+}
+
 export function resolveActionOutcome(board, connect, mover, actionType, lastDrop = null) {
   if (!isPlayer(mover)) throw new RangeError('Mover must be Red or Yellow.');
   const { rows, cols } = boardDimensions(board);
@@ -340,42 +387,15 @@ export function resolveActionOutcome(board, connect, mover, actionType, lastDrop
     throw new RangeError(`Unknown action type: ${actionType}`);
   }
 
-  let redCells = [];
-  let yellowCells = [];
-
-  if (actionType === ACTION_DROP && lastDrop) {
-    if (hasWinFrom(board, lastDrop.row, lastDrop.column, mover, connect)) {
-      const cells = winningCells(board, mover, connect);
-      return {
-        status: 'won',
-        winner: mover,
-        winningCells: cells,
-        simultaneousWin: false,
-      };
-    }
-  } else {
-    redCells = winningCells(board, RED, connect);
-    yellowCells = winningCells(board, YELLOW, connect);
-
-    if (redCells.length > 0 && yellowCells.length > 0) {
-      const winner = otherPlayer(mover);
-      return {
-        status: 'won',
-        winner,
-        winningCells: winner === RED ? redCells : yellowCells,
-        simultaneousWin: true,
-      };
-    }
-
-    if (redCells.length > 0 || yellowCells.length > 0) {
-      const winner = redCells.length > 0 ? RED : YELLOW;
-      return {
-        status: 'won',
-        winner,
-        winningCells: winner === RED ? redCells : yellowCells,
-        simultaneousWin: false,
-      };
-    }
+  // The cells of the lines are gathered only once somebody has one: a search
+  // asks this of every move, and few of them end the round.
+  let owners;
+  if (transformation) owners = lineOwners(board, connect);
+  else owners = hasWinFrom(board, lastDrop.row, lastDrop.column, mover, connect) ? mover : 0;
+  if (owners !== 0) {
+    const simultaneousWin = owners === (RED | YELLOW);
+    const winner = simultaneousWin ? otherPlayer(mover) : owners;
+    return { status: 'won', winner, winningCells: winningCells(board, winner, connect), simultaneousWin };
   }
 
   if (isBoardFull(board)) {
@@ -413,18 +433,14 @@ export function immediateWinningDropActions(board, player, connect) {
  * Every move that wins the game outright for `player` right now.
  *
  * In Chaos a transform can complete a line too, and can complete one for
- * the opponent instead - or for both - so the engine's own outcome decides
- * the winner rather than the presence of a line.
+ * the opponent instead - or for both, which loses - so it wins only where
+ * `player` alone has one.
  */
 export function immediateWinningActions(board, player, connect, chaosMode) {
   const wins = immediateWinningDropActions(board, player, connect);
   if (!chaosMode) return wins;
-  for (const action of [{ type: ACTION_FLIP }, { type: ACTION_ROTATE_CW },
-    { type: ACTION_ROTATE_CCW }]) {
-    const result = applyAction(board, action, player);
-    if (!result) continue;
-    const outcome = resolveActionOutcome(result.board, connect, player, action.type, null);
-    if (outcome.status === 'won' && outcome.winner === player) wins.push(action);
-  }
+  transformLineOwners(board, connect).forEach((owners, index) => {
+    if (owners === player) wins.push({ ...TRANSFORMS[index] });
+  });
   return wins;
 }

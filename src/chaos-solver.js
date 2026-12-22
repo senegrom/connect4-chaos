@@ -1,15 +1,15 @@
 import {
   ACTION_DROP,
   ACTION_FLIP,
-  ACTION_ROTATE_CCW,
-  ACTION_ROTATE_CW,
   EMPTY,
   RED,
+  TRANSFORMS,
   YELLOW,
   applyAction,
   boardDimensions,
   boardToString,
   hasWinFrom,
+  lineOwners,
 } from './engine.js';
 import { mirrorChaosAction } from './chaos-mirror.js';
 import { now } from './classic-solver.js';
@@ -113,54 +113,18 @@ function createNode(board) {
   };
 }
 
-// One frozen action object per move, shared by every edge: a graph of 200,000
-// states held two million of them.
+// One frozen action object per move, shared by every edge as TRANSFORMS are: a
+// graph of 200,000 states held two million of them.
 const DROP_ACTIONS = Object.freeze(Array.from({ length: 10 },
   (_unused, column) => Object.freeze({ type: ACTION_DROP, column })));
-const TRANSFORM_ACTIONS = Object.freeze([ACTION_FLIP, ACTION_ROTATE_CW, ACTION_ROTATE_CCW]
-  .map((type) => Object.freeze({ type })));
 
 function isFull(board) {
   return board[0].every((cell) => cell !== EMPTY);
 }
 
-const LINE_DIRECTIONS = [[0, 1], [1, 0], [1, 1], [1, -1]];
-
-/** Which colours have a line of `connect`: bit 1 Red, bit 2 Yellow. One scan
- * from each run's first cell, stopping once both colours have one. */
-function lineOwners(board, connect) {
-  const rows = board.length;
-  const cols = board[0].length;
-  let owners = 0;
-  for (let row = 0; row < rows; row += 1) {
-    const cells = board[row];
-    for (let column = 0; column < cols; column += 1) {
-      const player = cells[column];
-      if (player === EMPTY || (owners & player) !== 0) continue;
-      for (const [rowStep, columnStep] of LINE_DIRECTIONS) {
-        const lastRow = row + rowStep * (connect - 1);
-        const lastColumn = column + columnStep * (connect - 1);
-        if (lastRow >= rows || lastColumn < 0 || lastColumn >= cols) continue;
-        let length = 1;
-        while (length < connect && board[row + rowStep * length][column + columnStep * length] === player) {
-          length += 1;
-        }
-        if (length === connect) {
-          owners |= player;
-          break;
-        }
-      }
-      if (owners === (RED | YELLOW)) return owners;
-    }
-  }
-  return owners;
-}
-
 /**
- * resolveActionOutcome() for a transformation by Red, answering only whether
- * each colour has a line: both is a loss for the mover, one is its owner's.
- * The engine's version gathers every winning cell of both colours, and
- * checking lines was most of the time spent building a graph.
+ * resolveActionOutcome() for a transformation by Red, as a value: a line for
+ * both colours is a loss for the mover, one alone is its owner's win.
  */
 function transformOutcome(board, connect) {
   const owners = lineOwners(board, connect);
@@ -292,7 +256,7 @@ export function buildChaosGraph(position, options = {}) {
       }
     }
     if (isFull(board)) continue;
-    for (const action of TRANSFORM_ACTIONS) {
+    for (const action of TRANSFORMS) {
       const { board: transformed } = applyAction(board, action, RED);
       const terminal = transformOutcome(transformed, position.connect);
       if (terminal !== null) addTerminal(action, terminal);

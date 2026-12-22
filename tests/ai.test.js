@@ -684,7 +684,7 @@ test('Chaos transposition caching preserves fixed-depth results and includes rep
   const common = {
     difficulty: 'brutal',
     aiPlayer: RED,
-    maximumDepth: 6,
+    maximumDepth: 5,
     quiescenceDepth: 2,
     chaosExactEmptyThreshold: 0,
   };
@@ -703,7 +703,10 @@ test('Chaos transposition caching preserves fixed-depth results and includes rep
   assert.equal(cached.depth, uncached.depth);
   assert.ok(cached.tableHits > 0);
   assert.equal(uncached.tableHits, 0);
-  assert.ok(cached.nodes <= uncached.nodes);
+  // It saves nearly half of this search. Until December 2026 its keys held the
+  // whole line to a position, which no other line shares: it was looked up at
+  // every node, now and then hit, and saved nothing.
+  assert.ok(cached.nodes < 0.7 * uncached.nodes, `${cached.nodes} nodes with the table, ${uncached.nodes} without`);
   assert.throws(
     () => chooseMove(searchPosition, {
       ...common,
@@ -711,6 +714,74 @@ test('Chaos transposition caching preserves fixed-depth results and includes rep
     }),
     /must be a boolean/,
   );
+});
+
+// The score of a position hangs on the flips and rotations its search may still
+// extend, on how often the round has seen it and those it can be turned into,
+// and, once won or lost, on how far off the end is. A table key that forgets
+// one of them answers for another position. These rounds turn the board a few
+// times before the search does and end on a flip, which the next flip undoes.
+// Two in three have been everywhere twice, so that flip draws: worth it to a
+// player who stands worse, and those rounds are looked for.
+test('the Chaos table never changes a score, whatever the round has seen', () => {
+  let state = 77;
+  const random = (limit) => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    return (state >>> 16) % limit;
+  };
+  let searched = 0;
+  let history = 0;
+  let decided = 0;
+  let saved = 0;
+  for (let round = 0; searched < 60; round += 1) {
+    const [rows, cols, connect] = [[5, 5, 4], [4, 4, 3], [5, 4, 4], [4, 6, 4], [3, 4, 3]][round % 5];
+    let board = emptyBoard(rows, cols);
+    let currentPlayer = RED;
+    const counts = new Map([[positionKey(board, currentPlayer, connect, true), 1]]);
+    const drops = 3 + random(rows * cols - 6);
+    let live = true;
+    for (let ply = 0; live && ply < drops + 4; ply += 1) {
+      const actions = legalActions(board, true).filter(({ type }) => (type === ACTION_DROP) === (ply < drops));
+      const action = ply === drops + 3 ? { type: ACTION_FLIP } : actions[random(actions.length)];
+      const applied = applyAction(board, action, currentPlayer);
+      live = engine.resolveActionOutcome(applied.board, connect, currentPlayer, action.type,
+        action.type === ACTION_DROP ? applied : null).status === 'playing';
+      board = applied.board;
+      currentPlayer = engine.otherPlayer(currentPlayer);
+      const key = positionKey(board, currentPlayer, connect, true);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      live &&= counts.get(key) < 3;
+    }
+    if (!live) continue;
+    if (round % 3 > 0) for (const key of counts.keys()) counts.set(key, 2);
+    // Searched for either side: the score is the AI's, whoever is to move.
+    const aiPlayer = round % 2 === 0 ? currentPlayer : engine.otherPlayer(currentPlayer);
+    const search = (repetitionCounts, table) => chooseMove({
+      board, currentPlayer, connect, chaosMode: true, repetitionCounts,
+    }, {
+      difficulty: 'hard', aiPlayer, maximumDepth: 3, chaosTransformBudget: 1 + (round % 4), quiescenceDepth: 2,
+      chaosExactEmptyThreshold: 0, useChaosTranspositionTable: table,
+    });
+    const unseen = search([], false).score;
+    const standsWorse = aiPlayer === currentPlayer ? unseen < 0 : unseen > 0;
+    if (!standsWorse && round % 7 !== 0) continue;
+    searched += 1;
+    const label = JSON.stringify({ board, currentPlayer, connect, counts: [...counts], round });
+    const plain = search([...counts], false);
+    const cached = search([...counts], true);
+    assert.equal(cached.score, plain.score, label);
+    assert.equal(cached.depth, plain.depth, label);
+    // Two columns equally far from the centre can tie, and then the order the
+    // search came to them decides.
+    assert.ok(engine.sameAction(cached.action, plain.action)
+      || (cached.action.type === ACTION_DROP && cached.action.column + plain.action.column === board[0].length - 1),
+      label);
+    if (unseen !== plain.score) history += 1;
+    if (Math.abs(plain.score) > 9_000_000) decided += 1;
+    saved += plain.nodes - cached.nodes;
+  }
+  assert.ok(history > 15 && decided > 3 && saved > 0,
+    `${history} scores hang on the history, ${decided} are decided, ${saved} nodes saved`);
 });
 
 test('Perfect AI rejects configurable and Chaos positions rather than using a heuristic fallback', () => {

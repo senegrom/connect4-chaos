@@ -4,20 +4,26 @@ import assert from 'node:assert/strict';
 import {
   ACTION_DROP,
   ACTION_FLIP,
+  ACTION_ROTATE_CCW,
+  ACTION_ROTATE_CW,
   EMPTY,
   RED,
+  TRANSFORMS,
   YELLOW,
   applyAction,
   createBoard,
   flipBoard,
   hasWinFrom,
+  immediateWinningActions,
   legalActions,
+  lineOwners,
   normalizeConfig,
   otherPlayer,
   positionKey,
   resolveActionOutcome,
   rotateBoard,
   supportsPerfectClassicConfig,
+  transformLineOwners,
   winningCells,
 } from '../src/engine.js';
 
@@ -86,6 +92,83 @@ test('rotation swaps dimensions and reapplies gravity', () => {
     [0, 1],
     [1, 2],
   ]);
+});
+
+// The searches turn a board and look for lines at every position, with code
+// written for speed. Here is the rule as it reads: every cell turns, then each
+// piece falls while the cell below it is empty, and a line may start anywhere.
+const TURNED = {
+  [ACTION_FLIP]: (board) => [...board].reverse(),
+  [ACTION_ROTATE_CW]: (board) => board[0].map((_cell, column) => board.map((row) => row[column]).reverse()),
+  [ACTION_ROTATE_CCW]: (board) => board[0].map((_cell, index) => board.map((row) => row.at(-1 - index))),
+};
+
+function fallen(turned) {
+  const board = turned.map((row) => [...row]);
+  for (let moved = true; moved;) {
+    moved = false;
+    for (let row = 1; row < board.length; row += 1) {
+      board[row].forEach((below, column) => {
+        const piece = board[row - 1][column];
+        if (below !== EMPTY || piece === EMPTY) return;
+        board[row][column] = piece;
+        board[row - 1][column] = EMPTY;
+        moved = true;
+      });
+    }
+  }
+  return board;
+}
+
+const hasLine = (board, player, connect) => board.some((row, top) => row.some((_cell, left) => (
+  [[0, 1], [1, 0], [1, 1], [1, -1]].some(([down, right]) => (
+    Array.from({ length: connect }, (_unused, step) => board[top + down * step]?.[left + right * step])
+      .every((cell) => cell === player))))));
+
+test('turned boards, their lines and their outcomes follow the rule as it reads', () => {
+  let state = 20261222;
+  const random = (limit) => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    return (state >>> 16) % limit;
+  };
+  const outcomes = { playing: 0, won: 0, lost: 0, both: 0 };
+  for (let round = 0; round < 1_500; round += 1) {
+    const rows = 1 + random(7);
+    const cols = 1 + random(7);
+    const connect = 1 + random(Math.max(rows, cols));
+    const filling = 1 + random(8);
+    // Any cells at all, also pieces in mid-air: a turned board has those too.
+    let board = Array.from({ length: rows }, () => (
+      Array.from({ length: cols }, () => (random(9) < filling ? 1 + random(2) : EMPTY))));
+    if (round % 2 === 0) board = fallen(board);
+    const before = JSON.stringify(board);
+    const owners = (cells) => (hasLine(cells, RED, connect) ? 1 : 0) + (hasLine(cells, YELLOW, connect) ? 2 : 0);
+    assert.equal(lineOwners(board, connect), owners(board), before);
+
+    const turned = TRANSFORMS.map(({ type }) => fallen(TURNED[type](board)));
+    assert.deepEqual(transformLineOwners(board, connect), turned.map(owners), before);
+    for (const mover of [RED, YELLOW]) {
+      const wins = [];
+      TRANSFORMS.forEach(({ type }, index) => {
+        assert.deepEqual(applyAction(board, { type }, mover), { board: turned[index], row: null, column: null }, before);
+        const line = owners(turned[index]);
+        const winner = line === 3 ? otherPlayer(mover) : line;
+        const outcome = resolveActionOutcome(turned[index], connect, mover, type);
+        const full = turned[index].every((row) => row.every((cell) => cell !== EMPTY));
+        assert.equal(outcome.status, line > 0 ? 'won' : full ? 'draw' : 'playing', before);
+        assert.equal(outcome.winner, winner, before);
+        assert.equal(outcome.simultaneousWin, line === 3, before);
+        assert.deepEqual(outcome.winningCells, line > 0 ? winningCells(turned[index], winner, connect) : [], before);
+        if (winner === mover) wins.push({ type });
+        if (line === 3) outcomes.both += 1;
+        else outcomes[line === 0 ? 'playing' : winner === mover ? 'won' : 'lost'] += 1;
+      });
+      assert.deepEqual(immediateWinningActions(board, mover, connect, true)
+        .filter(({ type }) => type !== ACTION_DROP), wins, before);
+    }
+    assert.equal(JSON.stringify(board), before, 'the board handed in stays as it was');
+  }
+  assert.ok(Math.min(...Object.values(outcomes)) > 500, JSON.stringify(outcomes));
 });
 
 test('a chaos transform that gives both players a line is lost by the mover', () => {

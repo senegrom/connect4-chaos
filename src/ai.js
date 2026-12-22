@@ -18,11 +18,13 @@ import {
   getDropRow,
   hasWinFrom,
   immediateWinningActions,
+  immediateWinningDropActions,
   legalActions,
   otherPlayer,
   positionKey,
   resolveActionOutcome,
   sameAction,
+  transformLineOwners,
 } from './engine.js';
 
 const INF = 1_000_000_000;
@@ -236,6 +238,12 @@ function mateScoreForWinner(winner, aiPlayer, ply) {
   return winner === aiPlayer ? MATE_SCORE - ply : -MATE_SCORE + ply;
 }
 
+/** A score seen from `plies` further on: a won or lost one counts the plies to
+ * the end of the round, an estimate counts nothing. */
+function scoreFrom(score, plies) {
+  return Math.abs(score) > MATE_SCORE / 2 ? score + Math.sign(score) * plies : score;
+}
+
 function centralityScore(column, cols) {
   const centre = (cols - 1) / 2;
   return Math.round((cols - Math.abs(column - centre)) * 12);
@@ -291,22 +299,20 @@ function repetitionStateId(context, key) {
   return id;
 }
 
-function repetitionSignature(repetitions, context) {
-  const entries = [];
-  for (const [key, count] of repetitions) {
-    if (count > 0) entries.push([repetitionStateId(context, key), count]);
+/**
+ * The table key of a Chaos position: all its score depends on, besides the
+ * depth and what is the same for the whole search. `repetitions` counts how
+ * often each position it can be turned into has been seen, itself included
+ * (withRepetition), and is left out for the usual one: just dropped into, and
+ * seen this once.
+ */
+function chaosTableKey(key, transformDepth, repetitions, context) {
+  let seen = '';
+  if (repetitions.size > 1 || repetitions.get(key) > 1) {
+    seen = Array.from(repetitions, ([other, count]) => `${repetitionStateId(context, other)}:${count}`)
+      .sort().join();
   }
-  entries.sort((first, second) => first[0] - second[0]);
-  return entries.map(([id, count]) => `${id}:${count}`).join(',');
-}
-
-function chaosTablePosition(board, player, repetitions, context, transformDepth) {
-  const { rows, cols } = boardDimensions(board);
-  return {
-    key: `${player}|${rows}x${cols}|${boardToString(board)}|t${transformDepth}|r${repetitionSignature(repetitions, context)}`,
-    mirrored: false,
-    cols,
-  };
+  return `${key}|t${transformDepth}|r${seen}`;
 }
 
 function tableActionToBoard(action, tablePosition) {
@@ -441,7 +447,7 @@ function makeChildren(board, player, context, preferredAction = null, ply = 0) {
     if (seenPositions.has(childIdentity)) continue;
     seenPositions.add(childIdentity);
 
-    const child = { action, result, outcome };
+    const child = { action, result, outcome, key: nextPosition };
     child.orderScore = childOrderScore(child, player, context, preferredAction, ply);
     children.push(child);
   }
@@ -461,54 +467,41 @@ function recordCutoff(context, action, player, depth, ply) {
   context.historyHeuristic.set(key, previous + depth * depth * 16);
 }
 
-function withRepetition(child, player, repetitions, context, callback) {
-  const nextPlayer = otherPlayer(player);
-  const repetitionKey = positionKey(
-    child.result.board,
-    nextPlayer,
-    context.connect,
-    context.chaosMode,
-  );
-  const repetitionCount = incrementRepetition(repetitions, repetitionKey);
+/**
+ * Searches a child on, unless reaching it is its third occurrence, which
+ * draws. `repetitions` counts the positions that can still come round again.
+ * Pieces are never removed, so those are the ones with as many pieces as the
+ * board, and after a drop there are none but the child itself.
+ */
+function withRepetition(child, player, repetitions, callback) {
+  const counts = child.action.type === ACTION_DROP ? new Map() : repetitions;
+  const repetitionCount = incrementRepetition(counts, child.key);
   try {
-    return repetitionCount >= 3 ? 0 : callback(nextPlayer);
+    return repetitionCount >= 3 ? 0 : callback(otherPlayer(player), counts);
   } finally {
-    decrementRepetition(repetitions, repetitionKey);
+    decrementRepetition(counts, child.key);
   }
 }
 
 function quiescence(board, player, alpha, beta, ply, repetitions, context, remainingDepth) {
   visitNode(context);
 
-  const ownWins = immediateWinningActions(
-    board,
-    player,
-    context.connect,
-    context.chaosMode,
-  );
-  if (ownWins.length > 0) return mateScoreForWinner(player, context.aiPlayer, ply);
-
+  // immediateWinningActions() for both players, with the board turned once.
   const opponent = otherPlayer(player);
-  const opponentWins = immediateWinningActions(
-    board,
-    opponent,
-    context.connect,
-    context.chaosMode,
-  );
+  if (immediateWinningDropActions(board, player, context.connect).length > 0) {
+    return mateScoreForWinner(player, context.aiPlayer, ply);
+  }
+  const turned = transformLineOwners(board, context.connect);
+  if (turned.includes(player)) return mateScoreForWinner(player, context.aiPlayer, ply);
+  const opponentDrops = immediateWinningDropActions(board, opponent, context.connect).length;
 
-  if (opponentWins.length === 0 || remainingDepth <= 0) {
-    const aiWinningDrops = player === context.aiPlayer
-      ? ownWins.filter((action) => action.type === ACTION_DROP).length
-      : opponentWins.filter((action) => action.type === ACTION_DROP).length;
-    const opponentWinningDrops = player === context.aiPlayer
-      ? opponentWins.filter((action) => action.type === ACTION_DROP).length
-      : ownWins.filter((action) => action.type === ACTION_DROP).length;
+  if ((opponentDrops === 0 && !turned.includes(opponent)) || remainingDepth <= 0) {
     return evaluateWithThreatCounts(
       board,
       context.connect,
       context.aiPlayer,
-      aiWinningDrops,
-      opponentWinningDrops,
+      player === context.aiPlayer ? 0 : opponentDrops,
+      player === context.aiPlayer ? opponentDrops : 0,
     );
   }
 
@@ -522,13 +515,7 @@ function quiescence(board, player, alpha, beta, ply, repetitions, context, remai
       continue;
     }
 
-    const repetitionKey = positionKey(
-      child.result.board,
-      opponent,
-      context.connect,
-      context.chaosMode,
-    );
-    if ((repetitions.get(repetitionKey) ?? 0) + 1 >= 3) {
+    if ((repetitions.get(child.key) ?? 0) + 1 >= 3) {
       defensiveChildren.push({ child, immediateScore: 0 });
       continue;
     }
@@ -555,14 +542,13 @@ function quiescence(board, player, alpha, beta, ply, repetitions, context, remai
       child,
       player,
       repetitions,
-      context,
-      (nextPlayer) => quiescence(
+      (nextPlayer, counts) => quiescence(
         child.result.board,
         nextPlayer,
         alpha,
         beta,
         ply + 1,
-        repetitions,
+        counts,
         context,
         remainingDepth - 1,
       ),
@@ -593,8 +579,10 @@ function nextChaosDepths(action, dropDepth, transformDepth) {
   return { dropDepth: dropDepth - 1, transformDepth: 0 };
 }
 
+/** `key` is the position's own (positionKey), as its parent worked it out. */
 function minimax(
   board,
+  key,
   player,
   dropDepth,
   transformDepth,
@@ -620,24 +608,26 @@ function minimax(
 
   const alphaOriginal = alpha;
   const betaOriginal = beta;
-  const tablePosition = context.useTranspositionTable
-    ? chaosTablePosition(board, player, repetitions, context, transformDepth)
+  const tableKey = context.useTranspositionTable
+    ? chaosTableKey(key, transformDepth, repetitions, context)
     : null;
-  const cached = tablePosition ? context.transpositionTable.get(tablePosition.key) : null;
-  let preferredAction = null;
+  const cached = tableKey ? context.transpositionTable.get(tableKey) : null;
 
   if (cached) {
     context.tableHits += 1;
-    if (cached.depth >= dropDepth) {
-      preferredAction = tableActionToBoard(cached.bestAction, tablePosition);
-      if (cached.flag === 'exact') return cached.score;
-      if (cached.flag === 'lower') alpha = Math.max(alpha, cached.score);
-      if (cached.flag === 'upper') beta = Math.min(beta, cached.score);
-      if (alpha >= beta) return cached.score;
+    // Only a score searched to this very depth stands in for the search: then
+    // the table saves time and never changes a score.
+    if (cached.depth === dropDepth) {
+      const score = scoreFrom(cached.score, -ply);
+      if (cached.flag === 'exact') return score;
+      if (cached.flag === 'lower') alpha = Math.max(alpha, score);
+      if (cached.flag === 'upper') beta = Math.min(beta, score);
+      if (alpha >= beta) return score;
     }
   }
 
-  const children = makeChildren(board, player, context, preferredAction, ply);
+  // The best action of a shallower search is the one to try first.
+  const children = makeChildren(board, player, context, cached?.bestAction ?? null, ply);
   if (children.length === 0) return 0;
 
   const maximizing = player === context.aiPlayer;
@@ -652,16 +642,16 @@ function minimax(
       child,
       player,
       repetitions,
-      context,
-      (nextPlayer) => minimax(
+      (nextPlayer, counts) => minimax(
         child.result.board,
+        child.key,
         nextPlayer,
         nextDepths.dropDepth,
         nextDepths.transformDepth,
         alpha,
         beta,
         ply + 1,
-        repetitions,
+        counts,
         context,
       ),
     );
@@ -686,19 +676,18 @@ function minimax(
     }
   }
 
-  if (tablePosition) {
+  if (tableKey) {
     let flag = 'exact';
     if (bestScore <= alphaOriginal) flag = 'upper';
     else if (bestScore >= betaOriginal) flag = 'lower';
 
-    const existing = context.transpositionTable.get(tablePosition.key);
+    const existing = context.transpositionTable.get(tableKey);
     if (!existing || dropDepth >= existing.depth) {
       if (context.transpositionTable.size >= MAX_TABLE_ENTRIES) context.transpositionTable.clear();
-      context.transpositionTable.set(tablePosition.key, {
-        depth: dropDepth,
-        score: bestScore,
-        flag,
-        bestAction: boardActionToTable(bestAction, tablePosition),
+      // A line can meet the position again at another ply, so a won or lost
+      // score is kept as seen from the position rather than from the root.
+      context.transpositionTable.set(tableKey, {
+        depth: dropDepth, score: scoreFrom(bestScore, ply), flag, bestAction,
       });
     }
   }
@@ -745,16 +734,16 @@ function searchRoot(
       child,
       position.currentPlayer,
       repetitions,
-      context,
-      (nextPlayer) => minimax(
+      (nextPlayer, counts) => minimax(
         child.result.board,
+        child.key,
         nextPlayer,
         nextDepths.dropDepth,
         nextDepths.transformDepth,
         childAlpha,
         childBeta,
         1,
-        repetitions,
+        counts,
         context,
       ),
     );
@@ -1524,7 +1513,11 @@ function searchMove(position, options = {}) {
     boardCells,
     'Maximum search depth',
   );
-  const repetitions = copyRepetitionCounts(position.repetitionCounts);
+  // Of the round so far, only positions with as many pieces as the board can
+  // come round again (withRepetition).
+  const pieces = boardPieceCount(position.board);
+  const repetitions = new Map([...copyRepetitionCounts(position.repetitionCounts)]
+    .filter(([key]) => keyPieceCount(key) === pieces));
   const context = {
     aiPlayer,
     connect: position.connect,
