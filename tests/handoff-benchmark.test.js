@@ -121,23 +121,43 @@ test('benchmark rejects invalid moves and distinguishes a ply cap from a draw', 
   assert.equal(await playGame(createBoard(6, 7), 4, true, RED, { maxPlies: 1, chooseOpening: () => flip }), null);
 });
 
-test('handoff controller saves general mode and puts it on the very next request', () => {
+// What a round's history says of each move: who made it, and which search.
+const opened = { lastMover: null, lastSearch: null };
+const redMoved = { lastMover: RED, lastSearch: null };
+const aiMoved = (solver) => ({ lastMover: YELLOW, lastSearch: { solver } });
+
+test('the page asks for the certified opening only while every AI move came from it', () => {
+  const asks = (...history) => vm.runInNewContext(`${definition('onCertifiedOpening')}\nonCertifiedOpening();`, {
+    YELLOW, state: { history },
+  });
+  const certified = aiMoved('chaos-certified-prefix');
+  assert.equal(asks(opened), true, 'a round Brutal is about to open');
+  assert.equal(asks(opened, redMoved), true);
+  assert.equal(asks(opened, certified, redMoved, certified, redMoved), true);
+  // A 7x6 round saved before Brutal used the certificate there: its search
+  // opened, and the certificate knows none of the positions that follow.
+  assert.equal(asks(opened, aiMoved('general'), redMoved), false);
+  assert.equal(asks(opened, certified, redMoved, aiMoved('neural'), redMoved), false);
+  assert.equal(asks(opened, { lastMover: YELLOW, lastSearch: null }, redMoved), false, 'a save that names no search');
+});
+
+test('a handoff from the neural opponent asks for general Brutal on the very next request', () => {
   const state = { ...positionAfter([0, 0, 0]), config: { rows: 6, cols: 7, connect: 4,
     chaosMode: true, startingPlayer: RED, opponent: 'neural' }, version: 1, aiRequestId: 3,
-    status: 'playing', busy: false, aiThinking: false, history: [{}], useChaosPolicy: true };
+    status: 'playing', busy: false, aiThinking: false, history: [opened, redMoved, aiMoved('neural'), redMoved] };
   let saved, request, cancelled = 0;
   const released = [];
   const context = vm.createContext({ ...engine, state, AbortController,
     SETTINGS_KEY: 'settings', populateSettingsForm: noOp, saveJson: noOp, renderAll: noOp, renderAiState: noOp,
     cancelAiSearch() { cancelled += 1; state.aiThinking = false; },
     releaseAiFor(previous) { released.push(`${previous.opponent} -> ${state.config.opponent}`); },
-    saveRound() { saved = state.useChaosPolicy; }, isAiGame: () => true,
+    saveRound() { saved = state.config.opponent; }, isAiGame: () => true,
     postToWorker(r) { request = r; },
   });
-  vm.runInContext(`${definition('requestAiMove')}\n${definition('switchToBrutal')}\nswitchToBrutal();`, context);
+  vm.runInContext(`${definition('onCertifiedOpening')}\n${definition('requestAiMove')}\n${definition('switchToBrutal')}\nswitchToBrutal();`, context);
   assert.equal(cancelled, 1);
   assert.deepEqual(released, ['neural -> brutal'], 'switching away from the neural opponent releases what it loaded');
-  assert.equal(saved, false);
+  assert.equal(saved, 'brutal');
   assert.equal(state.config.opponent, 'brutal');
   assert.equal(request.options.useChaosPolicy, false);
 });

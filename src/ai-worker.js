@@ -31,7 +31,11 @@ import {
 // outlives a deploy, and a module it imported on first use came from whatever
 // the site served by then.
 import { loadPerfectBook as loadBook, PERFECT_BOOK_CERTIFICATE } from './perfect-book.js';
-import { loadPerfectChaosPolicy as loadChaosPolicy } from './perfect-chaos-prefix.js';
+import {
+  PERFECT_CHAOS_CERTIFIED_BOUNDARY,
+  PERFECT_CHAOS_ROLE_SECOND,
+  loadPerfectChaosPolicy as loadChaosPolicy,
+} from './perfect-chaos-prefix.js';
 import { loadPerfectStrategy as loadStrategy } from './perfect-strategy.js';
 import {
   EMPTY,
@@ -48,6 +52,11 @@ const CHAOS_PROOF_DEFAULTS = Object.freeze({
   hard: { dropDepth: 2, maximumStates: 50_000 },
   brutal: { dropDepth: 2, maximumStates: 100_000 },
 });
+// Brutal follows its Chaos certificate only while that sees further than
+// Brutal's own proof. The certificate stops at its last piece layer, and its
+// final drop is just the most central one: on 500 turns of simulated rounds
+// it lost at once on 15%, and let go of a win the search had on 28%.
+const CERTIFIED_OPENING_PIECES = PERFECT_CHAOS_CERTIFIED_BOUNDARY - CHAOS_PROOF_DEFAULTS.brutal.dropDepth;
 
 async function loadPerfectStrategy(options) {
   return loadStrategy(undefined, options);
@@ -125,9 +134,20 @@ function certifiedStartingPlayer(position) {
   return candidates.length === 1 ? candidates[0] : null;
 }
 
+/** Whether the AI had its turn on an empty board in this round. The second
+ * player's certificate answers that on either shape, because its opponent may
+ * turn the empty 6x7 board at once: a 7x6 round the AI starts begins there. */
+function aiMetEmptyBoard(position, aiPlayer) {
+  const keys = new Set(copyRepetitionCounts(position?.repetitionCounts).keys());
+  return [[6, 7], [7, 6]].some(([rows, columns]) => (
+    keys.has(positionKey(createBoard(rows, columns), aiPlayer, 4, true))
+  ));
+}
+
 function chaosPolicyIdentity(position, aiPlayer) {
   if (position?.currentPlayer !== aiPlayer || !Array.isArray(position?.board)) return null;
-  const role = perfectClassicRole(certifiedStartingPlayer(position), aiPlayer);
+  const role = perfectClassicRole(certifiedStartingPlayer(position), aiPlayer)
+    ?? (aiMetEmptyBoard(position, aiPlayer) ? PERFECT_CHAOS_ROLE_SECOND : null);
   if (role === null) return null;
   let pieceCount = 0;
   for (const row of position.board) {
@@ -374,7 +394,8 @@ async function exactDataFor(position, options) {
     && difficulty === 'brutal'
     && options?.maximumDepth === undefined
     && options?.useChaosPolicy !== false
-    && identity !== null;
+    && identity !== null
+    && identity.pieceCount < CERTIFIED_OPENING_PIECES;
   return {
     perfectBook: null,
     perfectStrategy: null,
