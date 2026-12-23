@@ -239,8 +239,6 @@ const state = {
   estimateFor: null,
   aiError: null,
   moveNowRequested: false,
-  // Only a fresh Brutal round has followed its certified opening policy.
-  useChaosPolicy: false,
   gameFirstLayout: hadSavedSettings,
   touchHintDismissed: false,
 };
@@ -444,7 +442,6 @@ function saveRound() {
     unsettledResults: state.unsettledResults,
     config: state.config,
     touchHintDismissed: state.touchHintDismissed,
-    useChaosPolicy: state.useChaosPolicy,
     history: state.history,
   });
 }
@@ -471,9 +468,6 @@ function restoreSavedRound(stored, { resumeNeural = false } = {}) {
   cancelAiSearch();
   state.version += 1;
   state.history = saved.history;
-  // Older saves have no provenance; treat them as general search, not a
-  // certified-policy round. Keep the decision across every Undo in this round.
-  state.useChaosPolicy = config.opponent === 'brutal' && saved.useChaosPolicy === true;
   state.pendingScoreUndo = saved.pendingScoreUndo === true;
   state.unsettledResults = Array.isArray(saved.unsettledResults)
     ? saved.unsettledResults.filter((id) => typeof id === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(id)).slice(-16)
@@ -537,7 +531,6 @@ function startRound(config = state.config, options = {}) {
   const previousConfig = state.config;
   state.config = normalizeConfig(config);
   releaseAiFor(previousConfig);
-  state.useChaosPolicy = state.config.opponent === 'brutal';
   if (activateGameFirst) state.gameFirstLayout = true;
   populateSettingsForm(state.config);
   saveJson(SETTINGS_KEY, state.config);
@@ -1586,6 +1579,16 @@ async function runNeuralMove(request) {
   }
 }
 
+/** Whether every AI move of this round came from Brutal's certified Chaos
+ * opening. The certificate answers all positions reached that way and reports
+ * an error on any other, so a round that another opponent played, or an older
+ * build by search, goes on with the search until Undo takes that move back. */
+function onCertifiedOpening() {
+  return state.history.every(({ lastMover, lastSearch }) => (
+    lastMover !== YELLOW || lastSearch?.solver === 'chaos-certified-prefix'
+  ));
+}
+
 function requestAiMove() {
   if (!isAiGame()
       || state.currentPlayer !== YELLOW
@@ -1613,7 +1616,7 @@ function requestAiMove() {
     options: {
       difficulty: state.config.opponent,
       aiPlayer: YELLOW,
-      useChaosPolicy: state.useChaosPolicy,
+      useChaosPolicy: onCertifiedOpening(),
     },
     perfectRequested: state.config.opponent === 'perfect',
     fallbackStarted: false,
@@ -1863,10 +1866,6 @@ function takeReloadRequest() {
 function switchToBrutal() {
   if (state.config.opponent !== 'perfect' && state.config.opponent !== 'neural') return;
   cancelAiSearch();
-  // The preceding opponent may have played outside the certificate's closure.
-  // General Brutal still uses bounded proofs/search; do not weaken certificate
-  // errors for a fresh round that really has followed the policy.
-  state.useChaosPolicy = false;
   const previousConfig = state.config;
   state.config = normalizeConfig({ ...state.config, opponent: 'brutal' });
   releaseAiFor(previousConfig);

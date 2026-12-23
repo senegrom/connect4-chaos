@@ -673,6 +673,12 @@ async function main() {
     '--no-sandbox',
     '--disable-dev-shm-usage',
     '--disable-gpu',
+    // DevTools opens the page in a background tab, where timers may run only
+    // once a second and a busy machine can starve the page: on Windows the
+    // 0.78 s flip then took 3 s.
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
     '--no-first-run',
     '--no-default-browser-check',
     '--remote-debugging-port=0',

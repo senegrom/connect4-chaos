@@ -344,7 +344,13 @@ For the AI playing Yellow:
 
 Across the final segments, the independent replay follows 3,246,032 canonical closure states. Every policy record is reachable, every legal opponent action is explored, no AI-loss terminal is reachable, and both recomputed output frontiers are byte-for-byte identical to the committed tables.
 
-The result is a **non-losing prefix certificate**, not by itself a full-game solution. Every adversarial line under the emitted strategy reaches an AI win, a terminal draw, a proved repetition draw, or an explicitly committed 16-piece frontier state. Beyond 16 pieces the runtime returns explicitly to bounded search; the complete standard 6×7 Chaos game is not yet claimed as solved.
+The result is a **non-losing prefix certificate**, not by itself a full-game solution. Every adversarial line under the emitted strategy reaches an AI win, a terminal draw, a proved repetition draw, or an explicitly committed 16-piece frontier state. The complete standard 6×7 Chaos game is not yet claimed as solved.
+
+### How Brutal uses it
+
+Brutal plays the certified moves until 14 pieces are placed, and its own bounded proof and search from there. With 14 pieces down, the certificate vouches only for the next two drops, and Brutal's proof looks as far. The certificate's final drop, onto the 16-piece frontier, is simply the most central one, chosen without a look at what follows. On 500 such turns from simulated rounds, judged by a proof two drops deep, it lost at once on 15%, where Brutal used to stop with an error, and on 28% it let go of a win that Brutal's search had. It was never the better move.
+
+An opponent may turn the empty 6×7 board before anyone has dropped a piece, so the second player's certificate also answers an empty 7×6 board with the AI to move. A 7×6 round that the AI starts begins there, so Brutal follows the certificate in it too. In a 7×6 round that the opponent starts, it does so only if they open by turning the empty board.
 
 ### Deterministic sharding
 
@@ -385,7 +391,7 @@ The empty standard Chaos position has a much larger reachable graph than classic
 
 The final committed layer required 8,020 Red and 44,737 Yellow rejected roots at its incoming 14-piece boundary before both closures were safe. This is why later frontiers must continue exact counterexample-guided refinement rather than assuming every reachable state is safe.
 
-The UI therefore keeps **Perfect** unavailable for standard 6×7 Chaos until both starting-role closures connect to the exact endgame region and pass the complete literal-threefold replay gate. Brutal uses the released certificate through 16 pieces and labels later computation as bounded search.
+The UI therefore keeps **Perfect** unavailable for standard 6×7 Chaos until both starting-role closures connect to the exact endgame region and pass the complete literal-threefold replay gate. Brutal opens with the released certificate and labels later computation as bounded search.
 
 ## Route to a complete Perfect Chaos release
 

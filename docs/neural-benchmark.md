@@ -25,6 +25,7 @@ completed-game score; counts of capped games are always shown. Random openings
 and finite search budgets make this a diagnostic, not an optimality proof or a
 retroactive correction of results produced by earlier benchmark versions.
 
-In the app, a handoff to general Brutal persists through reload and Undo. Restart
-begins a new certified-policy-eligible Brutal round. Legacy saved rounds without
-policy provenance conservatively use general search.
+In the app, Brutal follows the certified opening only while every AI move of the
+round came from it, which the round's saved history shows. A handoff to general
+Brutal therefore persists through a reload, and through Undo until it takes back
+the other opponent's moves. Restart begins a new certified round.
