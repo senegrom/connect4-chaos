@@ -295,7 +295,8 @@ test('Pages requires the same-commit Chaos prefix certificate replay', () => {
   const verify = job(prefix, 'verify');
   assert.match(verify, /ref: \$\{\{ github\.sha \}\}/);
   assert.match(verify, /npm run chaos:prefix:verify-reference/);
-  assert.doesNotMatch(verify, /^\s+(if|continue-on-error):|\|\| true/m);
+  assert.doesNotMatch(verify, /^[ -]*(if|continue-on-error):/m);
+  assert.doesNotMatch(verify, /\|\| true/);
 });
 
 test('Pages requires the proofs of the 6x7 strategy and of the 5x7 Chaos win', () => {
@@ -317,7 +318,8 @@ test('Pages requires the neural strength benchmark, run on the real network', ()
   // A benchmark that skipped would pass having measured nothing.
   assert.match(gate, /tests\/strength\/neural-strength\.mjs && node scripts\/require-no-skips\.mjs node-test\.tap/);
   assert.match(gate, /NEURAL_MODEL_DOWNLOAD: '1'/);
-  assert.doesNotMatch(gate, /^\s+(if|continue-on-error):|\|\| true/m);
+  assert.doesNotMatch(gate, /^[ -]*(if|continue-on-error):/m);
+  assert.doesNotMatch(gate, /\|\| true/);
 });
 
 test('Pages requires the same-commit Darwin native builds, unconditionally', () => {
@@ -332,7 +334,8 @@ test('Pages requires the same-commit Darwin native builds, unconditionally', () 
   assert.match(darwin, /runs-on: macos-/);
   // The gate exists to build with clang; CXX is what selects it.
   assert.match(darwin, /^ +CXX: clang\+\+$/m);
-  assert.doesNotMatch(darwin, /^\s+(if|continue-on-error):|\|\| true/m);
+  assert.doesNotMatch(darwin, /^[ -]*(if|continue-on-error):/m);
+  assert.doesNotMatch(darwin, /\|\| true/);
   // A runner without a compiler turns these tests into skips; the TAP report
   // and require-no-skips turn any skip back into a failure.
   for (const command of ['tests/native-toolchain.test.mjs', 'tests/perfect-chaos-layered.test.js',
