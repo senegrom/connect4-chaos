@@ -28,11 +28,12 @@ const fixtures = new Map([
   ['assets/failure.bin', 'failure fixture'],
   ['icons/icon.png', 'icon'],
   ['data/perfect-classic/manifest.json', '{}'],
-  ['data/perfect-chaos-prefix/red/test.policy.bin', 'policy'],
   ['data/perfect-chaos-complete/test.bin', 'policy'],
   ['.env', 'PRIVATE_FIXTURE'],
   ['.git/config', 'PRIVATE_FIXTURE'],
   ['package.json', 'PRIVATE_FIXTURE'],
+  // A result the repository keeps and no page loads.
+  ['data/perfect-chaos-prefix/red/test.policy.bin', 'PRIVATE_FIXTURE'],
   ['scripts/tool.mjs', 'PRIVATE_FIXTURE'],
   ['node_modules/private.js', 'PRIVATE_FIXTURE'],
   ['src/.hidden.js', 'PRIVATE_FIXTURE'],
@@ -127,7 +128,7 @@ test('serves the game shell and every public asset family', async () => {
 test('rejects private files, dotfiles, traversal and backup files', async () => {
   for (const path of ['/.env', '/.git/config', '/package.json', '/scripts/tool.mjs',
     '/node_modules/private.js', '/src/.hidden.js', '/assets/backup.json.bak', '/assets/neural/model.onnx.part1',
-    '/src/../.env', '/src/%2e%2e/.env', '/src/%2Ehidden.js', '/src//app.js',
+    '/data/perfect-chaos-prefix/red/test.policy.bin', '/src/../.env', '/src/%2e%2e/.env', '/src/%2Ehidden.js', '/src//app.js',
     '/assets/%252e%252e/.env', '/assets/directory.js', '/assets/missing.js', '/src/']) {
     const result = await get(path);
     assert.equal(result.status, 404, path);

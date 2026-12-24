@@ -115,8 +115,6 @@ export function searchSummary(result) {
     // complete Chaos certificates report policyEntryCount. The page shows
     // either as "N verified decisions".
     strategyEntryCount: result.strategyEntryCount ?? result.policyEntryCount ?? null,
-    certifiedFromPieces: result.certifiedFromPieces ?? null,
-    certifiedThroughPieces: result.certifiedThroughPieces ?? null,
     backend: result.backend ?? null,
     // The neural opponent's [win, draw, loss] for the AI in the position its
     // move leads to: the search's, and the network's own output alone.

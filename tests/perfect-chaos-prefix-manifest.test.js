@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import test from 'node:test';
 
 const MANIFEST_URL = new URL('../data/perfect-chaos-prefix/manifest.json', import.meta.url);
@@ -52,6 +52,8 @@ test('the committed Perfect Chaos prefix certificate reaches sixteen pieces', as
       expectedFinal[role],
     );
 
+    // A file the manifest does not list is never checked against a digest.
+    assert.deepEqual(manifest.artifacts[role].map(({ path }) => path).sort(), (await readdir(new URL(role, DIRECTORY_URL))).sort());
     for (const artifact of manifest.artifacts[role]) {
       const bytes = await readFile(new URL(`${role}/${artifact.path}`, DIRECTORY_URL));
       assert.equal(bytes.length, artifact.bytes, `${role}/${artifact.path} byte length`);

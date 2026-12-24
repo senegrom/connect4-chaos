@@ -745,9 +745,6 @@ function renderStatus() {
       elements.thinkingProgress.textContent = state.liveSearch.nodes > 0
         ? `Exact solve · ${numberFormatter.format(state.liveSearch.nodes)} positions`
         : 'Exact solve to the end';
-    } else if (solver === 'chaos-certified-prefix') {
-      // The certified move is known at once; the wait is for a better one.
-      elements.thinkingProgress.textContent = 'Looking for a forced win';
     } else if (solver === 'terminal') {
       elements.thinkingProgress.textContent = 'Immediate result';
     } else if (solver === 'chaos-exact-graph' && state.liveSearch.nodes === 0) {
@@ -1095,14 +1092,6 @@ function renderSearchInfo() {
         details.push(`forced result within ${numberFormatter.format(search.depth)} plies`);
       } else {
         details.push('cycle-safe draw analysis');
-      }
-    } else if (search.solver === 'chaos-certified-prefix') {
-      details.push(
-        'Certified Chaos policy',
-        `Policy layer ${numberFormatter.format(search.certifiedFromPieces ?? 0)}→${numberFormatter.format(search.certifiedThroughPieces ?? 8)} pieces`,
-      );
-      if (search.strategyEntryCount) {
-        details.push(`${numberFormatter.format(search.strategyEntryCount)} verified decisions`);
       }
     } else if (search.solver === 'perfect-classic-policy') {
       details.push('Perfect classic policy', 'Game-theoretically exact');
@@ -1580,17 +1569,6 @@ async function runNeuralMove(request) {
   }
 }
 
-/** Whether every AI move of this round came from Brutal's certified Chaos
- * opening. The certificate answers all positions reached that way and reports
- * an error on any other. So after a forced win that starts with another move,
- * a move of another opponent or one that an older build searched, Brutal goes
- * on by search until Undo takes that move back. */
-function onCertifiedOpening() {
-  return state.history.every(({ lastMover, lastSearch }) => (
-    lastMover !== YELLOW || lastSearch?.solver === 'chaos-certified-prefix'
-  ));
-}
-
 function requestAiMove() {
   if (!isAiGame()
       || state.currentPlayer !== YELLOW
@@ -1618,7 +1596,6 @@ function requestAiMove() {
     options: {
       difficulty: state.config.opponent,
       aiPlayer: YELLOW,
-      useChaosPolicy: onCertifiedOpening(),
     },
     perfectRequested: state.config.opponent === 'perfect',
     fallbackStarted: false,

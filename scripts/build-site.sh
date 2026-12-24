@@ -48,18 +48,6 @@ test -f "$site/icons/connect4-chaos-192.png"
 test -f "$site/icons/connect4-chaos-512.png"
 test -f "$site/icons/connect4-chaos-512-maskable.png"
 
-# The Chaos layers Brutal plays, as src/perfect-chaos-prefix.js lists them: four
-# for each role. The certificate's last ones stay in the repository.
-SITE="$site" node --input-type=module -e '
-  import { cpSync } from "node:fs";
-  import { PERFECT_CHAOS_RELEASED_POLICIES as roles } from "./src/perfect-chaos-prefix.js";
-  for (const role in roles) for (const file in roles[role]) {
-    const path = `data/perfect-chaos-prefix/${role}/${file}`;
-    cpSync(path, `${process.env.SITE}/${path}`);
-  }'
-# -eq, not =: BSD wc (macOS) pads the count it prints.
-test "$(find "$site/data/perfect-chaos-prefix" -type f | wc -l)" -eq 8
-
 mkdir -p "$site/data/perfect-chaos-complete"
 cp data/perfect-chaos-complete/manifest.json data/perfect-chaos-complete/*.bin \
   "$site/data/perfect-chaos-complete/"

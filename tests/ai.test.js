@@ -350,8 +350,8 @@ test('the generic classic search\'s safety net replaces a chosen drop that lets 
   assert.deepEqual(played('medium'), chosen);
 });
 
-// Outside the exact endgame and the certified opening policy, Medium, Hard
-// and Brutal play Chaos with the Chaos search, which ends in the same net.
+// Outside the exact endgame, Medium, Hard and Brutal play Chaos with the
+// Chaos search, which ends in the same net.
 // Its root is swapped the same way. A Chaos move is a drop or a transform,
 // and either can let the opponent win at once.
 test('the Chaos search\'s safety net replaces a chosen move that lets the opponent win at once', () => {
@@ -429,6 +429,19 @@ test('searched chaos positions still return a legal action without mutation', ()
 
   assert.ok(applied);
   assert.deepEqual(board, before);
+});
+
+test('Brutal looks four drops deep in Chaos while fewer than five pieces are placed, and six after', () => {
+  const depths = (difficulty, bottom) => {
+    const board = emptyBoard();
+    board[5] = bottom;
+    const reported = [];
+    chooseMove(position(board, { chaosMode: true }), { difficulty, onIteration: (progress) => reported.push(progress) });
+    return reported[0].maximumDepth;
+  };
+  assert.equal(depths('brutal', [0, 0, RED, YELLOW, RED, YELLOW, 0]), 4);
+  assert.equal(depths('brutal', [0, 0, RED, YELLOW, RED, YELLOW, RED]), 6);
+  assert.equal(depths('hard', [0, 0, RED, YELLOW, RED, YELLOW, 0]), 5, 'Hard keeps its depth');
 });
 
 test('Brutal Chaos search does not trade opening drop depth for a horizon rotation', () => {
@@ -637,38 +650,6 @@ test('Chaos sibling deduplication preserves a mirrored third-repetition draw', (
 
   assert.deepEqual(result.action, { type: ACTION_ROTATE_CCW });
   assert.equal(result.score, 0);
-});
-
-test('a certified Chaos policy move is reported once, without search counters, and claims no solved result', () => {
-  const board = emptyBoard();
-  board[5][3] = RED;
-  const progress = [];
-  const result = chooseMove(position(board, { chaosMode: true }), {
-    difficulty: 'brutal',
-    aiPlayer: YELLOW,
-    perfectChaosPolicy: {
-      fromBoundary: 0,
-      boundary: 8,
-      entryCount: 3_863,
-      lookup() {
-        return { action: { type: ACTION_DROP, column: 3 } };
-      },
-    },
-    onIteration(update) {
-      progress.push(update);
-    },
-  });
-
-  assert.deepEqual(result.action, { type: ACTION_DROP, column: 3 });
-  assert.equal(result.solver, 'chaos-certified-prefix');
-  assert.equal(result.solved, false);
-  assert.equal(result.depth, 0);
-  assert.equal(result.nodes, 0);
-  assert.equal(result.certifiedFromPieces, 0);
-  assert.equal(result.certifiedThroughPieces, 8);
-  assert.equal(result.strategyEntryCount, 3_863);
-  assert.equal(progress.length, 1);
-  assert.deepEqual(progress[0].action, result.action);
 });
 
 /** Rounds of Chaos on small boards, a few turns of the board after the last

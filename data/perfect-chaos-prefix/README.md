@@ -16,7 +16,7 @@ The fixed-size little-endian formats are validated by `scripts/perfect-chaos-pre
 
 Run `npm run chaos:prefix:verify-reference` to check every digest and replay every adversarial continuation in the committed closure.
 
-The page plays the layers through 14 pieces, and the site ships only those. The `14-16` layers prove that the AI cannot be made to lose from the positions at the end of `12-14` before 16 pieces are placed, so they belong to the certificate all the same.
+No page plays this certificate, and the site does not ship it: Brutal plays far better by searching from its first move (docs/PERFECT_CHAOS.md). It stays here as a result, and CI proves it again before every release.
 
 ## Rejection seeds for later targets
 
