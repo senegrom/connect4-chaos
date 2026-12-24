@@ -32,6 +32,10 @@ const MATE_SCORE = 10_000_000;
 const MAX_TABLE_ENTRIES = 350_000;
 const CHAOS_EXACT_EMPTY_THRESHOLD = 6;
 const CHAOS_EXACT_MAXIMUM_STATES = 250_000;
+// With fewer pieces this search finds only wins at once, which the certified
+// move takes itself, and longer ones against an opponent who has not dropped a
+// piece yet. So Brutal's first certified moves skip it.
+const FORCED_WIN_PIECES = 5;
 const PREFERRED_MOVE_BONUS = 4_000_000;
 const FIRST_KILLER_BONUS = 240_000;
 const SECOND_KILLER_BONUS = 120_000;
@@ -754,6 +758,21 @@ function searchRoot(
   }
 
   return { action: bestAction, score: bestScore };
+}
+
+/** The AI's forced win within `maximumDepth`, or null. Win scores come only
+ * from finished positions, with every reply tried. Asked for nothing but a
+ * win, the search drops a move at its first good reply, which takes about
+ * half the time of scoring the moves. It looks no deeper than Brutal's later
+ * turns do, so they find the win again. */
+function forcedChaosWin(position, maximumDepth, repetitions, context) {
+  for (let depth = 1; depth <= maximumDepth; depth += 1) {
+    const result = searchRoot(
+      position, depth, context.chaosTransformBudget, repetitions, context, null, MATE_SCORE / 2, INF,
+    );
+    if (result.score > MATE_SCORE / 2) return { ...result, depth };
+  }
+  return null;
 }
 
 
@@ -1483,10 +1502,9 @@ function searchMove(position, options = {}) {
     // presenting a bounded search as perfect play.
     throw new RangeError('Perfect AI requires verified exact data for this board.');
   }
-  if (position.chaosMode) {
-    const certifiedPolicy = chooseCertifiedChaosPolicy(position, options, aiPlayer, start);
-    if (certifiedPolicy) return certifiedPolicy;
-  }
+  const certified = position.chaosMode
+    ? chooseCertifiedChaosPolicy(position, options, aiPlayer, start)
+    : null;
 
   const defaults = DIFFICULTY[difficulty] ?? DIFFICULTY.medium;
   if (!position.chaosMode) {
@@ -1537,6 +1555,23 @@ function searchMove(position, options = {}) {
     historyHeuristic: new Map(),
     killers: [],
   };
+  const withCounters = (result) => ({
+    ...result,
+    nodes: context.nodes,
+    elapsedMs: now() - start,
+    tableHits: context.tableHits,
+  });
+
+  if (certified) {
+    // The certificate only promises not to lose, so a forced win comes first.
+    // The search for one reports no progress: Move now plays the certified
+    // move, which has been reported already. A win that starts with that move
+    // keeps the round on the certificate.
+    const win = pieces >= FORCED_WIN_PIECES
+      ? forcedChaosWin(position, maximumDepth, repetitions, context)
+      : null;
+    return win && !sameAction(win.action, certified.action) ? withCounters(win) : certified;
+  }
 
   let best = {
     action: chooseEasy(position, () => 0.5),
@@ -1602,10 +1637,5 @@ function searchMove(position, options = {}) {
     }
   }
 
-  return enforceTacticalSafety(position, {
-    ...best,
-    nodes: context.nodes,
-    elapsedMs: now() - start,
-    tableHits: context.tableHits,
-  });
+  return enforceTacticalSafety(position, withCounters(best));
 }

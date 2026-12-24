@@ -17,10 +17,7 @@ fi
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 rm -rf -- "$site"
-mkdir -p \
-  "$site/data/perfect-chaos-prefix/red" \
-  "$site/data/perfect-chaos-prefix/yellow" \
-  "$site/data/perfect-classic"
+mkdir -p "$site/data/perfect-classic"
 cp -R \
   index.html styles.css favicon.svg favicon.ico \
   manifest.json cross-origin-isolation-worker.js \
@@ -51,13 +48,17 @@ test -f "$site/icons/connect4-chaos-192.png"
 test -f "$site/icons/connect4-chaos-512.png"
 test -f "$site/icons/connect4-chaos-512-maskable.png"
 
-cp data/perfect-chaos-prefix/red/*.policy.bin "$site/data/perfect-chaos-prefix/red/"
-cp data/perfect-chaos-prefix/yellow/*.policy.bin "$site/data/perfect-chaos-prefix/yellow/"
-prefix_count="$(node -e \
-  'const m=require("./data/perfect-chaos-prefix/manifest.json");
-   process.stdout.write(String(JSON.stringify(m).match(/\.policy\.bin/g).length))')"
+# The Chaos layers Brutal plays, as src/perfect-chaos-prefix.js lists them: four
+# for each role. The certificate's last ones stay in the repository.
+SITE="$site" node --input-type=module -e '
+  import { cpSync } from "node:fs";
+  import { PERFECT_CHAOS_RELEASED_POLICIES as roles } from "./src/perfect-chaos-prefix.js";
+  for (const role in roles) for (const file in roles[role]) {
+    const path = `data/perfect-chaos-prefix/${role}/${file}`;
+    cpSync(path, `${process.env.SITE}/${path}`);
+  }'
 # -eq, not =: BSD wc (macOS) pads the count it prints.
-test "$(find "$site/data/perfect-chaos-prefix" -name '*.policy.bin' | wc -l)" -eq "$prefix_count"
+test "$(find "$site/data/perfect-chaos-prefix" -type f | wc -l)" -eq 8
 
 mkdir -p "$site/data/perfect-chaos-complete"
 cp data/perfect-chaos-complete/manifest.json data/perfect-chaos-complete/*.bin \

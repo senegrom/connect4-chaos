@@ -51,6 +51,9 @@ export async function playGame(board0, connect, chaosMode, neuralPlays, {
   // Match the app: the initial position is occurrence one, and keys identify
   // the NEXT player to move, with dimensions and rules included.
   const seen = new Map([[positionKey(board, mover, connect, chaosMode), 1]]);
+  // As in the app: Brutal is on its certified opening until a move of its own
+  // comes from elsewhere, a forced win say.
+  let certified = openingPlies === 0;
   for (let ply = 0; ply < maxPlies; ply += 1) {
     const actions = legalActions(board, chaosMode);
     if (actions.length === 0) return 0;
@@ -65,8 +68,9 @@ export async function playGame(board0, connect, chaosMode, neuralPlays, {
       action = bestAction(await neuralSearch(position, evaluate, { simulations }));
     } else {
       const move = await brutalMove(position, {
-        difficulty: 'brutal', aiPlayer: mover, useChaosPolicy: openingPlies === 0,
+        difficulty: 'brutal', aiPlayer: mover, useChaosPolicy: certified,
       });
+      certified &&= move?.solver === 'chaos-certified-prefix';
       action = move?.action;
     }
     // Never disguise a broken comparator as a random move or a drawn game.

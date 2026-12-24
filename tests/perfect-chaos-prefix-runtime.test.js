@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
-  PERFECT_CHAOS_CERTIFIED_BOUNDARY,
   PERFECT_CHAOS_RELEASED_POLICIES,
   PERFECT_CHAOS_ROLE_FIRST,
   PERFECT_CHAOS_ROLE_SECOND,
@@ -98,11 +97,9 @@ function actionWinsImmediately(board, action) {
   return outcome.status === 'won' && outcome.winner === RED;
 }
 
-test('the committed Perfect Chaos policy layers match the manifest boundary', async () => {
-  const manifestBoundary = MANIFEST.boundaries.at(-1);
-  assert.equal(PERFECT_CHAOS_CERTIFIED_BOUNDARY, manifestBoundary);
+test('the page plays every committed policy layer but the last', async () => {
   for (const role of [PERFECT_CHAOS_ROLE_FIRST, PERFECT_CHAOS_ROLE_SECOND]) {
-    for (const [fromBoundary, boundary, entryCount] of expectedLayers(role)) {
+    for (const [fromBoundary, boundary, entryCount] of expectedLayers(role).slice(0, -1)) {
       const policy = await loadPerfectChaosPolicy(role, fromBoundary);
       assert.equal(policy.role, role);
       assert.equal(policy.fromBoundary, fromBoundary);
@@ -117,15 +114,20 @@ test('the committed Perfect Chaos policy layers match the manifest boundary', as
       assert.equal(decodePerfectChaosPolicy(bytes, role, boundary).entryCount, entryCount);
     }
   }
-  assert.equal(await loadPerfectChaosPolicy(PERFECT_CHAOS_ROLE_FIRST, manifestBoundary), null);
+  for (const role of [PERFECT_CHAOS_ROLE_FIRST, PERFECT_CHAOS_ROLE_SECOND]) {
+    for (const pieces of [14, 15, 16, 42]) assert.equal(await loadPerfectChaosPolicy(role, pieces), null);
+  }
 });
 
-test('the runtime pins exactly the released policy digests of the manifest', () => {
-  for (const role of ['red', 'yellow']) {
-    const released = Object.fromEntries(MANIFEST.artifacts[role]
+test('the runtime pins the manifest\'s digest of each layer it plays', () => {
+  for (const role of [PERFECT_CHAOS_ROLE_FIRST, PERFECT_CHAOS_ROLE_SECOND]) {
+    const { '14-16.policy.bin': last, ...played } = Object.fromEntries(MANIFEST.artifacts[roleName(role)]
       .filter((artifact) => artifact.path.endsWith('.policy.bin'))
       .map((artifact) => [artifact.path, { bytes: artifact.bytes, sha256: artifact.sha256 }]));
-    assert.deepEqual(PERFECT_CHAOS_RELEASED_POLICIES[role], released, role);
+    assert.deepEqual(PERFECT_CHAOS_RELEASED_POLICIES[roleName(role)], played, roleName(role));
+    // No page plays the last layer, but the certificate needs it: it stays
+    // listed, so that its digest is checked.
+    assert.match(last?.sha256 ?? 'not listed', /^[0-9a-f]{64}$/);
   }
 });
 

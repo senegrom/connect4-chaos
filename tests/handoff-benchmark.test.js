@@ -63,7 +63,11 @@ for (const neuralPlays of [RED, YELLOW]) {
     const result = await playGame(createBoard(6, 7), 4, true, neuralPlays, {
       openingPlies: 0, maxPlies: 10,
       neuralSearch: async (p) => { positions.push(p); return { actions: [flip], policy: [1] }; },
-      brutalMove: async (p, o) => { positions.push(p); options.push(o); return { action: flip }; },
+      brutalMove: async (p, o) => {
+        positions.push(p);
+        options.push(o);
+        return { action: flip, solver: 'chaos-certified-prefix' };
+      },
     });
     assert.equal(result, 0);
     assert.equal(positions.length, 4);
@@ -72,6 +76,17 @@ for (const neuralPlays of [RED, YELLOW]) {
     assert.ok(options.every((o) => o.useChaosPolicy === true));
   });
 }
+
+test('the benchmark leaves the certified opening with Brutal\'s first move from elsewhere', async () => {
+  const asked = [];
+  const answers = ['chaos-certified-prefix', 'chaos-certified-prefix', undefined, 'chaos-certified-prefix'];
+  const drop = (board) => legalActions(board, true)[asked.length % 2];
+  await playGame(createBoard(6, 7), 4, true, RED, {
+    openingPlies: 0, maxPlies: 8, neuralSearch: async (p) => ({ actions: [drop(p.board)], policy: [1] }),
+    brutalMove: async (p, o) => { asked.push(o.useChaosPolicy); return { action: drop(p.board), solver: answers[asked.length - 1] }; },
+  });
+  assert.deepEqual(asked, [true, true, true, false]);
+});
 
 test('four opening flips end before either opponent is asked for an extra turn', async () => {
   let plies = 0;

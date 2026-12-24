@@ -4,6 +4,7 @@ import { Worker } from 'node:worker_threads';
 
 import { boardPieceCount } from '../src/ai.js';
 import { choosePreparedMove, requireCertifiedChaosPolicy } from '../src/ai-worker.js';
+import { PERFECT_CHAOS_ROLE_SECOND, loadPerfectChaosPolicy } from '../src/perfect-chaos-prefix.js';
 import {
   ACTION_FLIP, ACTION_ROTATE_CCW, ACTION_ROTATE_CW, RED, YELLOW, applyAction, createBoard,
   immediateWinningActions, legalActions, positionKey, resolveActionOutcome,
@@ -18,25 +19,33 @@ const outcomeOf = (applied, player, action) => resolveActionOutcome(
   applied.board, 4, player, action.type, action.type === 'drop' ? applied : null,
 );
 
+const boardOf = (text) => text.split('/').map((row) => [...row].map((cell) => '.RY'.indexOf(cell)));
+
 /** Brutal's answer on `board`, as Yellow, in a round that began on `empty`. */
-function brutalMove(empty, startingPlayer, board) {
+function brutalMove(empty, startingPlayer, board, options = {}) {
   const counts = new Map([[positionKey(empty, startingPlayer, 4, true), 1]]);
   counts.set(positionKey(board, YELLOW, 4, true), 1);
   return choosePreparedMove({
     board, currentPlayer: YELLOW, connect: 4, chaosMode: true, startingPlayer, repetitionCounts: [...counts],
-  }, { difficulty: 'brutal', aiPlayer: YELLOW });
+  }, { difficulty: 'brutal', aiPlayer: YELLOW, ...options });
 }
 
-test('Brutal follows its certificate in a 7x6 round it starts, whatever the opponent replies', async () => {
+test('a certificate covers a 7x6 round that Brutal starts, whatever the opponent replies', async () => {
   const empty = createBoard(7, 6);
+  const layer = await loadPerfectChaosPolicy(PERFECT_CHAOS_ROLE_SECOND, 0);
   const met = new Set();
   const turns = [empty];
   while (turns.length > 0) {
     const board = turns.pop();
-    const { action, solver } = await brutalMove(empty, YELLOW, board);
-    assert.equal(solver, CERTIFIED);
-    const answered = applyAction(board, action, YELLOW);
-    if (outcomeOf(answered, YELLOW, action).status !== 'playing') continue;
+    const entry = layer.lookup(board, YELLOW, YELLOW);
+    assert.ok(entry, positionKey(board, YELLOW, 4, true));
+    // Later turns also look for a forced win, which takes too long to ask here.
+    if (boardPieceCount(board) < 5) {
+      const { action, solver } = await brutalMove(empty, YELLOW, board);
+      assert.deepEqual([solver, action], [CERTIFIED, entry.action]);
+    }
+    const answered = applyAction(board, entry.action, YELLOW);
+    if (outcomeOf(answered, YELLOW, entry.action).status !== 'playing') continue;
     for (const reply of legalActions(answered.board, true)) {
       const next = applyAction(answered.board, reply, RED);
       const outcome = outcomeOf(next, RED, reply);
@@ -50,29 +59,57 @@ test('Brutal follows its certificate in a 7x6 round it starts, whatever the oppo
   assert.ok(met.size > 2000, `only ${met.size} positions met`);
 });
 
-test('Brutal leaves the certificate for its own search at 14 pieces', async () => {
-  const empty = createBoard(7, 6);
-  const seen = { certified: 0, searched: 0 };
-  for (let round = 0; round < 12; round += 1) {
-    let board = empty;
-    for (let turn = 0; boardPieceCount(board) < 14; turn += 1) {
-      const { action, solver } = await brutalMove(empty, YELLOW, board);
-      assert.equal(solver, CERTIFIED);
-      seen.certified += 1;
-      const answered = applyAction(board, action, YELLOW).board;
-      // An opponent who never hands Brutal a win, so that rounds last.
-      const replies = legalActions(answered, true).map((reply) => applyAction(answered, reply, RED).board)
-        .filter((after) => immediateWinningActions(after, YELLOW, 4, true).length === 0);
-      board = replies[(round * 5 + turn * 3) % replies.length];
-      if (!board) break;
+test('Brutal takes a forced win that its certificate lets go', async () => {
+  // Turns of simulated rounds. After the winning move Brutal can win at once,
+  // whatever the reply; after the certified one it cannot.
+  for (const [rows, columns, startingPlayer, pieces] of [
+    [6, 7, RED, '....../....../....../....../....../Y...../RYY..R'],
+    [6, 7, RED, '....../....../....../R.R.../YYY.../YRY.../RYY...'],
+    [6, 7, YELLOW, '....../....../....../..Y.../..R.../YYY.../RRY.R.'],
+    [7, 6, YELLOW, '....../....../R...../Y...../YR..../YYY.../RYR...'],
+  ]) {
+    const board = boardOf(pieces);
+    const reported = [];
+    const { action, solver } = await brutalMove(createBoard(rows, columns), startingPlayer, board,
+      { onIteration: (progress) => reported.push(progress) });
+    assert.notEqual(solver, CERTIFIED, pieces);
+    const after = applyAction(board, action, YELLOW).board;
+    for (const reply of legalActions(after, true)) {
+      const next = applyAction(after, reply, RED);
+      if (outcomeOf(next, RED, reply).winner === YELLOW) continue;
+      assert.notDeepEqual(immediateWinningActions(next.board, YELLOW, 4, true), [], `${pieces} ${reply.type}`);
     }
-    if (!board || seen.searched === 2) continue;
-    const { solver } = await brutalMove(empty, YELLOW, board);
-    assert.notEqual(solver, CERTIFIED);
-    seen.searched += 1;
+    // Move now plays what was reported last: the certified move.
+    assert.deepEqual(reported.map((progress) => progress.solver), [CERTIFIED]);
+    assert.notDeepEqual(reported[0].action, action);
   }
-  assert.equal(seen.searched, 2);
-  assert.ok(seen.certified > 60, `only ${seen.certified} certified turns`);
+});
+
+test('without a forced win Brutal plays the certified move, until 14 pieces are placed', async () => {
+  const empty = createBoard(7, 6);
+  const early = boardOf('....../....../..Y.../R.R.../Y.Y.../YRY.../YRY..R');
+  const { action, solver } = await brutalMove(empty, YELLOW, early);
+  const layer = await loadPerfectChaosPolicy(PERFECT_CHAOS_ROLE_SECOND, 12);
+  assert.deepEqual([solver, action], [CERTIFIED, layer.lookup(early, YELLOW, YELLOW).action]);
+  const late = boardOf('....../..Y.../..Y.../R.R.../Y.Y.../YRY..R/YRY..R');
+  assert.notEqual((await brutalMove(empty, YELLOW, late)).solver, CERTIFIED);
+});
+
+test('Brutal stays on its certificate where a win starts with the certified move', async () => {
+  const board = boardOf('....../....../....../....../Y...../RYY.../RRYR..');
+  const { action, solver } = await brutalMove(createBoard(6, 7), RED, board);
+  assert.deepEqual([solver, action], [CERTIFIED, { type: 'drop', column: 2 }]);
+});
+
+test('Brutal looks for a win exactly as deep as its later turns will', async () => {
+  // Six drops deep, no less, this turn is won by another move than the certified one.
+  const won = await brutalMove(createBoard(6, 7), YELLOW, boardOf('....../....../....../...R../...Y../...YRR/.YRYYY'));
+  assert.notEqual(won.solver, CERTIFIED);
+  assert.deepEqual(won.action, { type: 'drop', column: 2 });
+  // This one takes a seventh. A later turn could lose sight of such a win, and
+  // the certificate would be gone.
+  const open = await brutalMove(createBoard(6, 7), RED, boardOf('......./......./R....../Y....../YYR..../RYYR...'));
+  assert.deepEqual([open.solver, open.action], [CERTIFIED, { type: 'drop', column: 1 }]);
 });
 
 test('Brutal avoids the certificate\'s last drop where it loses at once', async () => {
@@ -83,7 +120,7 @@ test('Brutal avoids the certificate\'s last drop where it loses at once', async 
     [6, 7, RED, '...Y.../...Y.../..YY.../.RRR.../YRRY.../YYRY...'],
     [7, 6, YELLOW, '..Y.../..Y.../..Y.../..R.../..Y.../Y.YYRR/Y.YRRR'],
   ]) {
-    const board = pieces.split('/').map((row) => [...row].map((cell) => '.RY'.indexOf(cell)));
+    const board = boardOf(pieces);
     const { action, solver } = await brutalMove(createBoard(rows, columns), startingPlayer, board);
     assert.notEqual(solver, CERTIFIED);
     assert.deepEqual(immediateWinningActions(applyAction(board, action, YELLOW).board, RED, 4, true), []);

@@ -746,7 +746,8 @@ function renderStatus() {
         ? `Exact solve · ${numberFormatter.format(state.liveSearch.nodes)} positions`
         : 'Exact solve to the end';
     } else if (solver === 'chaos-certified-prefix') {
-      elements.thinkingProgress.textContent = 'Certified Chaos policy move';
+      // The certified move is known at once; the wait is for a better one.
+      elements.thinkingProgress.textContent = 'Looking for a forced win';
     } else if (solver === 'terminal') {
       elements.thinkingProgress.textContent = 'Immediate result';
     } else if (solver === 'chaos-exact-graph' && state.liveSearch.nodes === 0) {
@@ -1581,8 +1582,9 @@ async function runNeuralMove(request) {
 
 /** Whether every AI move of this round came from Brutal's certified Chaos
  * opening. The certificate answers all positions reached that way and reports
- * an error on any other, so a round that another opponent played, or an older
- * build by search, goes on with the search until Undo takes that move back. */
+ * an error on any other. So after a forced win that starts with another move,
+ * a move of another opponent or one that an older build searched, Brutal goes
+ * on by search until Undo takes that move back. */
 function onCertifiedOpening() {
   return state.history.every(({ lastMover, lastSearch }) => (
     lastMover !== YELLOW || lastSearch?.solver === 'chaos-certified-prefix'

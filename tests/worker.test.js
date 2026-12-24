@@ -4,9 +4,10 @@ import { Worker } from 'node:worker_threads';
 
 import { RED, YELLOW, createBoard, positionKey } from '../src/engine.js';
 
-// Starting a worker and loading its tables can take seconds on a slow CI
-// machine; a hang still fails, and a passing test clears the timer at once.
-const RESPONSE_TIMEOUT_MS = 10_000;
+// Starting a worker, loading its tables and looking for a forced win can take
+// seconds on a busy machine; a hang still fails, and a passing test clears the
+// timer at once.
+const RESPONSE_TIMEOUT_MS = 60_000;
 
 function chaosRepetitionHistory(board, currentPlayer, startingPlayer = RED) {
   const entries = new Map();
