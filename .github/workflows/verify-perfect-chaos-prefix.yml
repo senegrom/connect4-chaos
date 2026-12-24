@@ -1,12 +1,12 @@
 name: Verify Perfect Chaos prefix
 
-# Called by CI on every push and pull request, so Pages never publishes a
-# prefix certificate the replay has not accepted, and a change to anything the
-# replay depends on - the native source, the JavaScript replayer, the shared
-# linker flags or the committed layers - is checked without a path filter that
-# could miss it. The replay takes a minute or two. Manual runs remain
-# available; the standalone push and pull-request triggers are gone because CI
-# already runs this on both.
+# Called by CI on every push and pull request, and Pages waits for it: the
+# site does not ship this certificate, but nothing else proves it. So a change
+# to anything the replay depends on - the native source, the JavaScript
+# replayer, the shared linker flags or the committed layers - is checked
+# without a path filter that could miss it. The replay takes a minute or two.
+# Manual runs remain available; the standalone push and pull-request triggers
+# are gone because CI already runs this on both.
 on:
   workflow_call:
   workflow_dispatch:

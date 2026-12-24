@@ -5,7 +5,7 @@ The committed Perfect Chaos work solves two ends of the standard 6×7 game:
 - a certified non-losing policy through 16 placed pieces; and
 - complete ranked-retrograde endgames from 36 placed pieces.
 
-Ordinary minimax still has to cover the large middle interval. `src/chaos-proof.js` adds a sound proof layer for that interval without presenting a fixed-depth heuristic as perfect play.
+No opponent plays the first of these ([why](PERFECT_CHAOS.md#why-brutal-does-not-play-it)), so ordinary minimax has to cover everything before the endgames. `src/chaos-proof.js` adds a sound proof layer there without presenting a fixed-depth heuristic as perfect play.
 
 ## Proof graph
 
@@ -33,7 +33,7 @@ Closed regions that do not reach a terminal or frontier remain draws under ranke
 
 ## Runtime use
 
-`src/ai-worker.js` runs the proof layer before ordinary Chaos search for Medium, Hard and Brutal play when no stronger route applies. The certified opening policy and complete exact endgame solver retain priority; only a win that Brutal's search can force comes before a certified move.
+`src/ai-worker.js` runs the proof layer before ordinary Chaos search for Medium, Hard and Brutal play when no stronger route applies. The complete exact endgame solver retains priority.
 
 Default proof settings are:
 

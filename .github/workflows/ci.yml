@@ -173,8 +173,8 @@ jobs:
   classic-policies:
     uses: ./.github/workflows/verify-perfect-classic-policies.yml
 
-  # The committed Chaos prefix certificate is replayed on every run, so a
-  # prefix the replay rejects can never reach Pages.
+  # The site does not ship the Chaos prefix certificate. The repository
+  # publishes it as a result, and this replay is its proof.
   chaos-prefix:
     uses: ./.github/workflows/verify-perfect-chaos-prefix.yml
 

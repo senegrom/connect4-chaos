@@ -1,7 +1,6 @@
-// Headless Neural versus the app's prepared Brutal opponent. Random openings
-// do not follow the certified Chaos policy, so use its general mid-game route
-// in that case. Classic books and bounded Chaos proofs are still prepared by
-// the same function as the browser worker. This is not a proof of playing strength.
+// Headless Neural versus the app's prepared Brutal opponent: Classic books and
+// bounded Chaos proofs are prepared by the same function as the browser
+// worker. This is not a proof of playing strength.
 
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -51,9 +50,6 @@ export async function playGame(board0, connect, chaosMode, neuralPlays, {
   // Match the app: the initial position is occurrence one, and keys identify
   // the NEXT player to move, with dimensions and rules included.
   const seen = new Map([[positionKey(board, mover, connect, chaosMode), 1]]);
-  // As in the app: Brutal is on its certified opening until a move of its own
-  // comes from elsewhere, a forced win say.
-  let certified = openingPlies === 0;
   for (let ply = 0; ply < maxPlies; ply += 1) {
     const actions = legalActions(board, chaosMode);
     if (actions.length === 0) return 0;
@@ -67,11 +63,7 @@ export async function playGame(board0, connect, chaosMode, neuralPlays, {
     } else if (mover === neuralPlays) {
       action = bestAction(await neuralSearch(position, evaluate, { simulations }));
     } else {
-      const move = await brutalMove(position, {
-        difficulty: 'brutal', aiPlayer: mover, useChaosPolicy: certified,
-      });
-      certified &&= move?.solver === 'chaos-certified-prefix';
-      action = move?.action;
+      action = (await brutalMove(position, { difficulty: 'brutal', aiPlayer: mover }))?.action;
     }
     // Never disguise a broken comparator as a random move or a drawn game.
     if (!actions.some((candidate) => sameAction(candidate, action))) {
@@ -122,7 +114,7 @@ async function main() {
   const { session, evaluate } = await startBackend(ort, bytes, 'wasm');
   try {
     console.log(`Neural (${simulations} simulations, ${model.split(/[\\/]/).pop()}) vs prepared Brutal, ${games} games per board`);
-    console.log('4 randomized opening plies; general Chaos handoff (not certified opening policy), Classic book and bounded proofs enabled.\n');
+    console.log('4 randomized opening plies; Classic book and bounded proofs enabled.\n');
     let totals = [0, 0, 0, 0];
     for (const { rows, cols, connect, chaosMode } of BOARDS) {
       const tally = [0, 0, 0, 0];

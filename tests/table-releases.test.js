@@ -7,7 +7,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { PERFECT_BOOK_CERTIFICATE } from '../src/perfect-book.js';
 import { loadVerifiedPerfectChaosCompletePolicy } from '../src/perfect-chaos-complete.js';
-import { PERFECT_CHAOS_RELEASED_POLICIES } from '../src/perfect-chaos-prefix.js';
 import { loadVerifiedPerfectClassicPolicy } from '../src/perfect-classic-verified.js';
 import { PERFECT_STRATEGY_CERTIFICATE } from '../src/perfect-strategy.js';
 
@@ -47,21 +46,14 @@ async function servedModules(t, names) {
   return modules;
 }
 
-test('the book, the strategy and each prefix layer are fetched by their release', async (t) => {
-  const site = await servedModules(t, ['perfect-book.js', 'perfect-strategy.js', 'perfect-chaos-prefix.js']);
+test('the book and the strategy are fetched by their release', async (t) => {
+  const site = await servedModules(t, ['perfect-book.js', 'perfect-strategy.js']);
   const requests = serveSite(t);
   await site['perfect-book.js'].loadPerfectBook();
   await site['perfect-strategy.js'].loadPerfectStrategy();
-  const prefix = site['perfect-chaos-prefix.js'];
-  await prefix.loadPerfectChaosPolicy(prefix.PERFECT_CHAOS_ROLE_FIRST, 0);
-  await prefix.loadPerfectChaosPolicy(prefix.PERFECT_CHAOS_ROLE_SECOND, 8);
-  const layer = (role, file) => release(PERFECT_CHAOS_RELEASED_POLICIES[role][file].sha256);
   assert.deepEqual(requests, [
     { path: '/assets/perfect-book.bin', release: release(PERFECT_BOOK_CERTIFICATE.sha256), cache: undefined },
     { path: '/assets/perfect-strategy.bin', release: release(PERFECT_STRATEGY_CERTIFICATE.sha256), cache: undefined },
-    { path: '/data/perfect-chaos-prefix/red/0-8.policy.bin', release: layer('red', '0-8.policy.bin'), cache: undefined },
-    { path: '/data/perfect-chaos-prefix/yellow/8-10.policy.bin', release: layer('yellow', '8-10.policy.bin'),
-      cache: undefined },
   ]);
 });
 

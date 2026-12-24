@@ -320,7 +320,7 @@ The committed rejection accounting is:
 
 ### Verified 16-piece closure
 
-The reference in `data/perfect-chaos-prefix/manifest.json` carries a SHA-256 digest for every policy, frontier and rejection table. `src/perfect-chaos-prefix.js` pins the size and SHA-256 of the layers the page plays, through 14 pieces, and checks each one it loads, then its binary header, role, boundary and record size. The digest stands for the records themselves: validating them all would add up to a second to a load, so the browser checks each action when it looks it up, `tests/perfect-chaos-prefix-runtime.test.js` validates every record of these layers - its gravity-valid canonical state and its action - in full, and the independent replay in CI checks all of the certificate. The browser loads only the role and segment needed for the current position.
+The reference in `data/perfect-chaos-prefix/manifest.json` carries a SHA-256 digest for every policy, frontier and rejection table. `tests/perfect-chaos-prefix-manifest.test.js` checks them all, and the independent replay in CI follows every record against every reply, which proves the certificate.
 
 For the AI playing Red:
 
@@ -346,13 +346,19 @@ Across the final segments, the independent replay follows 3,246,032 canonical cl
 
 The result is a **non-losing prefix certificate**, not by itself a full-game solution. Every adversarial line under the emitted strategy reaches an AI win, a terminal draw, a proved repetition draw, or an explicitly committed 16-piece frontier state. The complete standard 6×7 Chaos game is not yet claimed as solved.
 
-### How Brutal uses it
+### Why Brutal does not play it
 
-Brutal plays the certified moves until 14 pieces are placed, and its own bounded proof and search from there. With 14 pieces down, the certificate vouches only for the next two drops, and Brutal's proof looks as far. The certificate's final drop, onto the 16-piece frontier, is simply the most central one, chosen without a look at what follows. On 500 such turns from simulated rounds, judged by a proof two drops deep, it lost at once on 15%, where Brutal used to stop with an error, and on 28% it let go of a win that Brutal's search had. It was never the better move. The site ships only the layers Brutal plays. The last one stays in the repository: it is the proof that Brutal cannot be made to lose from the 14-piece positions which the earlier layers lead to before 16 are placed.
+Until December 2026 Brutal played its opening from this certificate. All it promises is that the AI does not lose before 16 pieces are placed, though: where it cannot win at once, its move is almost always simply the most central drop that keeps the promise. Such moves often lead to a bad position by the time Brutal's own search takes over. In 1,200 simulated rounds, against an opponent that searches like Brutal after one to four careful random moves:
 
-The certificate promises no more than not to lose before 16 pieces are placed. So from 5 pieces on, Brutal first searches for a win it can force, to its usual depth and against every reply. It plays the certified move when it finds none, or when the win starts with that move. Any other win leaves the certificate, which answers only positions that its own moves lead to; from there Brutal goes on by proof and search. In 1,067 simulated rounds against an opponent who avoids blunders but otherwise plays at random, the certified moves let such a win go in 30–40% of the rounds. In 3,026 rounds played to the end, against such an opponent and against one who searches like Hard once 6 pieces are placed, Brutal left the certificate for a forced win 1,574 times and won every one of those rounds. Against the second opponent it won 46% of 1,275 rounds and lost 21%; when it always played the certified move, it won 40% and lost 22%.
+| Brutal | Won | Drawn | Lost |
+|---|---:|---:|---:|
+| certified until 14 pieces are placed or it can force a win | 22.9% | 45.4% | 31.7% |
+| certified until 8 pieces, likewise | 50.5% | 40.0% | 9.5% |
+| searching from its first move | 66.4% | 29.8% | 3.8% |
 
-An opponent may turn the empty 6×7 board before anyone has dropped a piece, so the second player's certificate also answers an empty 7×6 board with the AI to move. A 7×6 round that the AI starts begins there, so Brutal follows the certificate in it too. In a 7×6 round that the opponent starts, it does so only if they open by turning the empty board.
+Of these rounds, 808 were on 6×7, and 392 on 7×6 with Brutal starting. The second player's certificate covers those, because an opponent may turn the empty 6×7 board at once.
+
+So Brutal searches from its first move, and the site does not ship these tables. They stay in the repository as a result, and as the first part of a complete solution ([below](#route-to-a-complete-perfect-chaos-release)). CI replays them before every release although no page uses them, because the replay is the proof: a digest shows only that the files have not changed.
 
 ### Deterministic sharding
 
@@ -393,7 +399,7 @@ The empty standard Chaos position has a much larger reachable graph than classic
 
 The final committed layer required 8,020 Red and 44,737 Yellow rejected roots at its incoming 14-piece boundary before both closures were safe. This is why later frontiers must continue exact counterexample-guided refinement rather than assuming every reachable state is safe.
 
-The UI therefore keeps **Perfect** unavailable for standard 6×7 Chaos until both starting-role closures connect to the exact endgame region and pass the complete literal-threefold replay gate. Brutal opens with the released certificate and labels later computation as bounded search.
+The UI therefore keeps **Perfect** unavailable for standard 6×7 Chaos until both starting-role closures connect to the exact endgame region and pass the complete literal-threefold replay gate. Brutal labels its play there as bounded search.
 
 ## Route to a complete Perfect Chaos release
 

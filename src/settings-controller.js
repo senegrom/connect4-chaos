@@ -10,7 +10,7 @@ export const DIFFICULTY_HINTS = Object.freeze({
   easy: 'Quick and forgiving, with basic wins and blocks.',
   medium: 'Responsive tactical play with solid planning.',
   hard: 'Plans further ahead and may think a little longer.',
-  brutal: 'The deepest general search, with a certified Chaos policy and exact late-game solving.',
+  brutal: 'The deepest general search, with exact late-game solving.',
   perfect: 'Game-theoretically optimal play using a verified policy and exact endgame solver.',
   neural: `A trained network with a look-ahead search, run on your device after an approximately ${formatBytes(DOWNLOAD_BYTES.model + DOWNLOAD_BYTES.runtime)} download, normally cached by your browser.`,
 });

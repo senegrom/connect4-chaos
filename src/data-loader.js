@@ -5,8 +5,8 @@ import { sha256Hex } from './sha256.js';
  * A load is bounded by silence, not by its length: every chunk that arrives
  * re-arms the deadline, so a slow connection still finishes and a stalled one
  * still fails. A fixed total deadline set a speed below which a large table
- * could never load - the 21 MB Brutal 6x7 Chaos layer needed 2.8 Mbit/s to
- * beat 60 s - and each Retry started again from the first byte. */
+ * could never load - a table of 21 MB needed 2.8 Mbit/s to beat 60 s - and
+ * each Retry started again from the first byte. */
 const DATA_LOAD_TIMEOUT_MS = 60_000;
 export const CATALOG_LOAD_TIMEOUT_MS = 10_000;
 

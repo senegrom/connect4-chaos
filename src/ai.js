@@ -32,13 +32,14 @@ const MATE_SCORE = 10_000_000;
 const MAX_TABLE_ENTRIES = 350_000;
 const CHAOS_EXACT_EMPTY_THRESHOLD = 6;
 const CHAOS_EXACT_MAXIMUM_STATES = 250_000;
-// With fewer pieces this search finds only wins at once, which the certified
-// move takes itself, and longer ones against an opponent who has not dropped a
-// piece yet. So Brutal's first certified moves skip it.
-const FORCED_WIN_PIECES = 5;
 const PREFERRED_MOVE_BONUS = 4_000_000;
 const FIRST_KILLER_BONUS = 240_000;
 const SECOND_KILLER_BONUS = 120_000;
+
+// While fewer pieces are placed, Brutal looks only four drops deep in Chaos.
+// Its first moves then take a tenth of the time, which counts on a phone, and
+// in whole simulated rounds that cost it nothing. Five drops did worse.
+const CHAOS_OPENING_PIECES = 5;
 
 const DIFFICULTY = Object.freeze({
   medium: {
@@ -55,6 +56,7 @@ const DIFFICULTY = Object.freeze({
   },
   brutal: {
     maximumDepth: 12,
+    chaosOpeningDepth: 4,
     chaosMaximumDepth: 6,
     chaosTransformBudget: 2,
     quiescenceDepth: 4,
@@ -760,21 +762,6 @@ function searchRoot(
   return { action: bestAction, score: bestScore };
 }
 
-/** The AI's forced win within `maximumDepth`, or null. Win scores come only
- * from finished positions, with every reply tried. Asked for nothing but a
- * win, the search drops a move at its first good reply, which takes about
- * half the time of scoring the moves. It looks no deeper than Brutal's later
- * turns do, so they find the win again. */
-function forcedChaosWin(position, maximumDepth, repetitions, context) {
-  for (let depth = 1; depth <= maximumDepth; depth += 1) {
-    const result = searchRoot(
-      position, depth, context.chaosTransformBudget, repetitions, context, null, MATE_SCORE / 2, INF,
-    );
-    if (result.score > MATE_SCORE / 2) return { ...result, depth };
-  }
-  return null;
-}
-
 
 // Fallback mutable search for configurable classic boards. The board passed by the UI
 // is cloned once; every search move is then made and unmade in a finally block.
@@ -1282,55 +1269,6 @@ function rootActionEndsRound(position, action) {
   return (repetitions.get(key) ?? 0) + 1 >= 3;
 }
 
-function chooseCertifiedChaosPolicy(position, options, aiPlayer, start) {
-  const policy = options.perfectChaosPolicy;
-  if (!policy) return null;
-  if (typeof policy.lookup !== 'function'
-      || !Number.isInteger(policy.fromBoundary)
-      || !Number.isInteger(policy.boundary)
-      || !Number.isInteger(policy.entryCount)) {
-    throw new TypeError('Perfect Chaos policy data is invalid.');
-  }
-
-  const entry = policy.lookup(position.board, position.currentPlayer, aiPlayer);
-  if (!entry?.action) return null;
-  const result = applyAction(position.board, entry.action, position.currentPlayer);
-  if (!result) throw new Error('The certified Perfect Chaos policy returned an illegal action.');
-  const safeActions = tacticallySafeActions(position);
-  if (!safeActions.some((action) => sameAction(action, entry.action))) {
-    throw new Error('The certified Perfect Chaos policy returned a tactically losing action.');
-  }
-  const outcome = actionOutcome(result, entry.action, position.currentPlayer, position.connect);
-  let score = terminalScore(outcome, aiPlayer, 0);
-  if (score === null) {
-    const nextPlayer = otherPlayer(position.currentPlayer);
-    const repetitionKey = positionKey(
-      result.board,
-      nextPlayer,
-      position.connect,
-      position.chaosMode,
-    );
-    const repetitions = copyRepetitionCounts(position.repetitionCounts);
-    score = (repetitions.get(repetitionKey) ?? 0) + 1 >= 3
-      ? 0
-      : evaluateBoard(result.board, position.connect, aiPlayer);
-  }
-  const selected = {
-    action: entry.action,
-    score,
-    depth: 0,
-    nodes: 0,
-    elapsedMs: now() - start,
-    solved: false,
-    solver: 'chaos-certified-prefix',
-    certifiedFromPieces: policy.fromBoundary,
-    certifiedThroughPieces: policy.boundary,
-    strategyEntryCount: policy.entryCount,
-  };
-  reportProgress(options.onIteration, selected);
-  return selected;
-}
-
 // Piece layers of this endgame whose exact graph overflowed its state cap.
 // Transforms keep the piece count and a position reachable from an
 // overflowing one shares most of its graph, so every AI move of such an
@@ -1502,9 +1440,6 @@ function searchMove(position, options = {}) {
     // presenting a bounded search as perfect play.
     throw new RangeError('Perfect AI requires verified exact data for this board.');
   }
-  const certified = position.chaosMode
-    ? chooseCertifiedChaosPolicy(position, options, aiPlayer, start)
-    : null;
 
   const defaults = DIFFICULTY[difficulty] ?? DIFFICULTY.medium;
   if (!position.chaosMode) {
@@ -1512,16 +1447,16 @@ function searchMove(position, options = {}) {
   }
 
   const boardCells = position.board.length * position.board[0].length;
+  const pieces = boardPieceCount(position.board);
   const maximumDepth = integerOption(
     options.maximumDepth,
-    defaults.chaosMaximumDepth,
+    (pieces < CHAOS_OPENING_PIECES && defaults.chaosOpeningDepth) || defaults.chaosMaximumDepth,
     1,
     boardCells,
     'Maximum search depth',
   );
   // Of the round so far, only positions with as many pieces as the board can
   // come round again (withRepetition).
-  const pieces = boardPieceCount(position.board);
   const repetitions = new Map([...copyRepetitionCounts(position.repetitionCounts)]
     .filter(([key]) => keyPieceCount(key) === pieces));
   const context = {
@@ -1555,23 +1490,6 @@ function searchMove(position, options = {}) {
     historyHeuristic: new Map(),
     killers: [],
   };
-  const withCounters = (result) => ({
-    ...result,
-    nodes: context.nodes,
-    elapsedMs: now() - start,
-    tableHits: context.tableHits,
-  });
-
-  if (certified) {
-    // The certificate only promises not to lose, so a forced win comes first.
-    // The search for one reports no progress: Move now plays the certified
-    // move, which has been reported already. A win that starts with that move
-    // keeps the round on the certificate.
-    const win = pieces >= FORCED_WIN_PIECES
-      ? forcedChaosWin(position, maximumDepth, repetitions, context)
-      : null;
-    return win && !sameAction(win.action, certified.action) ? withCounters(win) : certified;
-  }
 
   let best = {
     action: chooseEasy(position, () => 0.5),
@@ -1637,5 +1555,10 @@ function searchMove(position, options = {}) {
     }
   }
 
-  return enforceTacticalSafety(position, withCounters(best));
+  return enforceTacticalSafety(position, {
+    ...best,
+    nodes: context.nodes,
+    elapsedMs: now() - start,
+    tableHits: context.tableHits,
+  });
 }

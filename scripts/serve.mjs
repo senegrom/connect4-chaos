@@ -16,9 +16,7 @@ const rootFiles = new Set([
 // because they carry no extension the MIME table knows. It is served from R2
 // now, so nothing with a .partN suffix is public any more.
 const publicDirectories = new Set(['src', 'assets', 'icons']);
-const publicCatalogs = new Set([
-  'perfect-classic', 'perfect-chaos-prefix', 'perfect-chaos-complete',
-]);
+const publicCatalogs = new Set(['perfect-classic', 'perfect-chaos-complete']);
 const mimeTypes = new Map([
   ['.css', 'text/css; charset=utf-8'],
   ['.html', 'text/html; charset=utf-8'],

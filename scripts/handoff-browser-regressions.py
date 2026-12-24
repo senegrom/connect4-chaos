@@ -63,7 +63,7 @@ def run(name, executable=None):
             helpers.wait_for(page, "!document.querySelector('#aiRecovery').hidden")
             page.locator('#switchBrutalButton').click()
             helpers.wait_for(page, "document.querySelector('#moveInfo').textContent.includes('Move 4') && document.querySelector('#statusText').textContent === 'Red to move'", 90_000)
-            assert page.evaluate('aiRequests.at(-1).options.useChaosPolicy') is False
+            assert page.evaluate('aiRequests.at(-1).options.difficulty') == 'brutal'
             assert page.locator('#aiRecovery').is_hidden()
             page.reload()
             helpers.wait_for(page, "document.querySelector('#moveInfo').textContent.includes('Move 4') && document.querySelector('#statusText').textContent === 'Red to move'")
@@ -71,28 +71,10 @@ def run(name, executable=None):
             helpers.wait_for(page, "document.querySelector('#moveInfo').textContent.includes('Move 2') && document.querySelector('#gameBoard').getAttribute('aria-busy') === 'false'")
             page.locator('#cell-5-0').click()
             helpers.wait_for(page, "document.querySelector('#moveInfo').textContent.includes('Move 4') && document.querySelector('#statusText').textContent === 'Red to move'", 90_000)
-            assert page.evaluate('aiRequests.at(-1).options.useChaosPolicy') is False
-            # A fresh Brutal round must still select the strict certified route.
             page.locator('#restartButton').click()
             page.locator('#cell-5-0').click()
-            helpers.wait_for(page, "document.querySelector('#moveInfo').textContent.includes('Move 2') && document.querySelector('#statusText').textContent === 'Red to move'")
-            assert page.evaluate('aiRequests.at(-1).options.useChaosPolicy') is True
-            page.reload()
-            helpers.wait_for(page, "document.querySelector('#moveInfo').textContent.includes('Move 2') && document.querySelector('#statusText').textContent === 'Red to move'")
-            page.locator('#cell-5-0').click()
-            helpers.wait_for(page, "document.querySelector('#moveInfo').textContent.includes('Move 4') && document.querySelector('#statusText').textContent === 'Red to move'")
-            assert page.evaluate('aiRequests.at(-1).options.useChaosPolicy') is True
-            print(f'PASS [{name}] real off-policy Brutal handoff, reload/Undo, and fresh certified restart', flush=True)
-
-        # Brutal opens 7x6 Chaos from the second player's certificate.
-        with page_for({**helpers.CONFIG, 'rows': 7, 'cols': 6, 'opponent': 'brutal', 'startingPlayer': 2, 'chaosMode': True}) as (_ctx, page):
-            page.goto(url)
-            for move, button in ((1, None), (3, '#rotateCwButton'), (5, '#flipButton')):
-                if button:
-                    page.locator(button).click()
-                helpers.wait_for(page, f"document.querySelector('#moveInfo').textContent.includes('Move {move} ') && document.querySelector('#statusText').textContent === 'Red to move'")
-                assert 'Certified Chaos policy' in page.locator('#searchInfo').text_content()
-            print(f'PASS [{name}] certified Brutal opening on 7x6', flush=True)
+            helpers.wait_for(page, "document.querySelector('#moveInfo').textContent.includes('Move 2') && document.querySelector('#statusText').textContent === 'Red to move'", 90_000)
+            print(f'PASS [{name}] real Brutal handoff, reload/Undo, and restart', flush=True)
 
         for button, incoming, out_ms, in_ms in [
             ('rotateCwButton', 'anim-cw-in', 280, 360),

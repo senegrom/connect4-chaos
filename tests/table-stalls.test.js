@@ -6,11 +6,6 @@ import vm from 'node:vm';
 import { loadingWatchdog, readData } from '../src/data-loader.js';
 import { PERFECT_BOOK_CERTIFICATE, loadPerfectBook } from '../src/perfect-book.js';
 import { loadVerifiedPerfectChaosCompletePolicy } from '../src/perfect-chaos-complete.js';
-import {
-  PERFECT_CHAOS_RELEASED_POLICIES,
-  PERFECT_CHAOS_ROLE_FIRST,
-  loadPerfectChaosPolicy,
-} from '../src/perfect-chaos-prefix.js';
 import { loadVerifiedPerfectClassicPolicy } from '../src/perfect-classic-verified.js';
 import { PERFECT_STRATEGY_CERTIFICATE, loadPerfectStrategy } from '../src/perfect-strategy.js';
 
@@ -99,8 +94,8 @@ test('the page watchdog is re-armed by progress and ends at stop', (t) => {
   assert.equal(stalls, 1, 'a stopped watchdog cannot be re-armed');
 });
 
-test('a certified Chaos layer reports its download against the released size', async (t) => {
-  const bytes = await readFile(new URL('../data/perfect-chaos-prefix/red/8-10.policy.bin', import.meta.url));
+test('a verified table reports each chunk of its download against the released size', async (t) => {
+  const bytes = await readFile(new URL('../assets/perfect-book.bin', import.meta.url));
   t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
     start(controller) {
       for (let offset = 0; offset < bytes.length; offset += 16_384) controller.enqueue(bytes.subarray(offset, offset + 16_384));
@@ -108,14 +103,13 @@ test('a certified Chaos layer reports its download against the released size', a
     },
   })));
   const progress = [];
-  const policy = await loadPerfectChaosPolicy(PERFECT_CHAOS_ROLE_FIRST, 8, 'https://test.invalid/red-8-10.bin',
+  await loadPerfectBook('https://test.invalid/chunked-book.bin',
     { onDataProgress: (loaded, total) => progress.push([loaded, total]) });
-  const { bytes: released } = PERFECT_CHAOS_RELEASED_POLICIES.red['8-10.policy.bin'];
+  const released = PERFECT_BOOK_CERTIFICATE.byteLength;
   // The start and the headers, then one report per chunk.
   assert.equal(progress.length, 2 + Math.ceil(bytes.length / 16_384));
   assert.deepEqual(progress.slice(0, 2), [[0, released], [0, released]]);
   assert.deepEqual(progress.at(-1), [released, released]);
-  assert.equal(policy.boundary, 10);
 });
 
 test('every verified table a worker fetches reports its download against its known size', async (t) => {
