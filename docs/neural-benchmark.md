@@ -10,7 +10,8 @@ The comparator shares `choosePreparedMove` with the browser worker, including
 Classic opening-book preparation and bounded Chaos proofs. Four randomized
 opening plies deliberately do not follow the certified Chaos opening policy;
 those matches use the same general Brutal route as a mid-game opponent handoff.
-Zero-opening diagnostic matches can use the strict certified route. A missing
+Zero-opening diagnostic matches on 6×7 Chaos use the strict certified route until
+14 pieces are placed or Brutal leaves it for a forced win. A missing
 record in a genuinely policy-following game remains an error, not an implicit
 fallback to a weaker opponent.
 
@@ -27,5 +28,6 @@ retroactive correction of results produced by earlier benchmark versions.
 
 In the app, Brutal follows the certified opening only while every AI move of the
 round came from it, which the round's saved history shows. A handoff to general
-Brutal therefore persists through a reload, and through Undo until it takes back
-the other opponent's moves. Restart begins a new certified round.
+Brutal, or a forced win that left the opening, therefore persists through a
+reload, and through Undo until it has taken back every AI move that did not come
+from the certificate. Restart begins a new certified round.

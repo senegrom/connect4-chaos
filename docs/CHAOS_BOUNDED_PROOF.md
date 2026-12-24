@@ -33,7 +33,7 @@ Closed regions that do not reach a terminal or frontier remain draws under ranke
 
 ## Runtime use
 
-`src/ai-worker.js` runs the proof layer before ordinary Chaos search for Medium, Hard and Brutal play when no stronger route applies. The certified opening policy and complete exact endgame solver retain priority.
+`src/ai-worker.js` runs the proof layer before ordinary Chaos search for Medium, Hard and Brutal play when no stronger route applies. The certified opening policy and complete exact endgame solver retain priority; only a win that Brutal's search can force comes before a certified move.
 
 Default proof settings are:
 

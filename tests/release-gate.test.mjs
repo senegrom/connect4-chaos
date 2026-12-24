@@ -294,7 +294,12 @@ test('Pages requires the same-commit Chaos prefix certificate replay', () => {
   assert.doesNotMatch(triggers, /  (push|pull_request):|paths:/);
   const verify = job(prefix, 'verify');
   assert.match(verify, /ref: \$\{\{ github\.sha \}\}/);
-  assert.match(verify, /npm run chaos:prefix:verify-reference/);
+  // The site ships only the layers the page plays. Other tests check the last
+  // one's digest and its wins at once, but nothing except this replay proves it.
+  assert.deepEqual(scripts(verify), [{ shell: 'bash',
+    script: 'set -euo pipefail\nnpm run chaos:prefix:verify\nnpm run chaos:prefix:verify-reference' }]);
+  const { scripts: named } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(named['chaos:prefix:verify-reference'], 'node scripts/perfect-chaos-prefix.mjs verify-reference');
   assert.doesNotMatch(verify, /^[ -]*(if|continue-on-error):/m);
   assert.doesNotMatch(verify, /\|\| true/);
 });

@@ -639,7 +639,7 @@ test('Chaos sibling deduplication preserves a mirrored third-repetition draw', (
   assert.equal(result.score, 0);
 });
 
-test('a certified Chaos policy move bypasses bounded search without claiming a solved result', () => {
+test('a certified Chaos policy move is reported once, without search counters, and claims no solved result', () => {
   const board = emptyBoard();
   board[5][3] = RED;
   const progress = [];

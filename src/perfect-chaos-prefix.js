@@ -26,15 +26,22 @@ const ACTION_CODES = Object.freeze([
   ACTION_ROTATE_CCW,
 ]);
 
+// The layers Brutal plays, and the only ones the site ships
+// (scripts/build-site.sh). The certificate goes on to 16 pieces, but with 14
+// down it vouches only for the next two drops, as far as Brutal's own proof
+// looks, and its final drop is just the most central one: on 500 turns of
+// simulated rounds that lost at once on 15%, and let go of a win that
+// Brutal's search had on 28%. The repository keeps that last layer: it is
+// the proof that Brutal cannot be made to lose from the 14-piece positions
+// reached here before 16 are placed.
 const POLICY_SEGMENTS = Object.freeze([
   Object.freeze({ fromBoundary: 0, boundary: 8, file: '0-8.policy.bin' }),
   Object.freeze({ fromBoundary: 8, boundary: 10, file: '8-10.policy.bin' }),
   Object.freeze({ fromBoundary: 10, boundary: 12, file: '10-12.policy.bin' }),
   Object.freeze({ fromBoundary: 12, boundary: 14, file: '12-14.policy.bin' }),
-  Object.freeze({ fromBoundary: 14, boundary: 16, file: '14-16.policy.bin' }),
 ]);
 
-// Sizes and SHA-256 digests of the released layers, pinned from
+// Sizes and SHA-256 digests of these layers, pinned from
 // data/perfect-chaos-prefix/manifest.json. The site does not ship that
 // manifest, and trust belongs to the replayed release rather than to a file
 // fetched beside the bytes; tests/perfect-chaos-prefix-runtime.test.js checks
@@ -45,20 +52,17 @@ export const PERFECT_CHAOS_RELEASED_POLICIES = Object.freeze({
     '8-10.policy.bin': Object.freeze({ bytes: 101176, sha256: '556ad5f79ddcc080889a681fff72c4eaab1959defd8ccd87c63ba1c02e7459af' }),
     '10-12.policy.bin': Object.freeze({ bytes: 456636, sha256: '47d5869e016d13d589d5c765ccd7832ef9e5dd690862eed6aadf164aa47d2c23' }),
     '12-14.policy.bin': Object.freeze({ bytes: 1844016, sha256: 'd73f11f74f44da0ed84b056be8738ec9f10792fe2fa2640e02c3cc4046cd38ab' }),
-    '14-16.policy.bin': Object.freeze({ bytes: 6520636, sha256: 'addbd5db80088d84bcf837e8bc5041dac77c7d284500136dbb5bcbe220bd35fc' }),
   }),
   yellow: Object.freeze({
     '0-8.policy.bin': Object.freeze({ bytes: 77276, sha256: '525c225202c0f5b6a1be72dab67b502c2bad0d1a52cc56f64c2781cd89494623' }),
     '8-10.policy.bin': Object.freeze({ bytes: 302256, sha256: '07459cca8fad2e0438bff809ed84e46d2b42b807633933ce57f028fb41a4e343' }),
     '10-12.policy.bin': Object.freeze({ bytes: 1352116, sha256: 'e6613bf6666c5fcd7582b3d51972accd2732b1e9f392d40e160fbc00129ffda7' }),
     '12-14.policy.bin': Object.freeze({ bytes: 5634156, sha256: '239af4cbd23f311addbfed0d44f40bcbd6b73d82e11e2878b76989e8bd04ed69' }),
-    '14-16.policy.bin': Object.freeze({ bytes: 21181376, sha256: '042c203c0269a84aee9343954dbaffb85f2ac9c4b4c6bfce84fcc797fa86735e' }),
   }),
 });
 
 export const PERFECT_CHAOS_ROLE_FIRST = 1;
 export const PERFECT_CHAOS_ROLE_SECOND = 2;
-export const PERFECT_CHAOS_CERTIFIED_BOUNDARY = POLICY_SEGMENTS.at(-1).boundary;
 
 function validateRole(role) {
   if (role !== PERFECT_CHAOS_ROLE_FIRST && role !== PERFECT_CHAOS_ROLE_SECOND) {
@@ -192,9 +196,8 @@ function actionAt(view, offset, state) {
  * Decodes one policy layer. Every record is validated - packed, canonical,
  * inside its segment, strictly ordered - unless `verified` says the bytes
  * matched a released SHA-256, whose records CI validates in full: at 3.7 µs a
- * record that took 3.9 s for the 1.06 million of a Brutal 14-16 layer on a
- * desktop, counted against the page's loading watchdog, before every move of
- * a new layer.
+ * record that takes a second for the 282,000 of the largest layer on a
+ * desktop, counted against the page's loading watchdog.
  */
 export function decodePerfectChaosPolicy(input, expectedRole = null, expectedBoundary = null, { verified = false } = {}) {
   const bytes = bytesFrom(input, 'Perfect Chaos policy');

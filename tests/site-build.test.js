@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
+import { PERFECT_CHAOS_RELEASED_POLICIES } from '../src/perfect-chaos-prefix.js';
 import { createBuildCheck, OutdatedBuildError, RELOAD_MESSAGE } from '../src/site-build.js';
 
 function clock() {
@@ -259,6 +260,29 @@ test('a worker loads every module it runs as it starts', async () => {
     };
     await visit(entry);
     assert.ok(graph.size > 5, `${entry} imports ${[...graph]}`);
+  }
+});
+
+// The page loads the certificate's layers one by one as Brutal needs them: a
+// layer missing from the site stops the round with an error, and one that no
+// page asks for only makes every deploy larger.
+test('the site holds exactly the Chaos layers that Brutal plays', async (t) => {
+  const script = await readFile(new URL('../scripts/build-site.sh', import.meta.url), 'utf8');
+  const start = script.indexOf('SITE="$site" node --input-type=module');
+  const step = script.slice(start, script.indexOf(' -eq 8\n', start) + ' -eq 8\n'.length);
+  const site = await mkdtemp(join(tmpdir(), 'connect4-layers-'));
+  t.after(() => rm(site, { recursive: true, force: true }));
+  const folder = (role) => join(site, 'data/perfect-chaos-prefix', role);
+  const build = (cwd) => spawnSync('bash', ['-euo', 'pipefail', '-c', step], { cwd,
+    env: { ...process.env, site: site.replaceAll('\\', '/') }, encoding: 'utf8' });
+  assert.notEqual(build(site).status, 0, 'without the list there is no site');
+  const run = build(fileURLToPath(new URL('..', import.meta.url)));
+  assert.equal(run.status, 0, run.stderr);
+  for (const role of ['red', 'yellow']) {
+    const shipped = {};
+    for (const file of await readdir(folder(role))) shipped[file] = (await readFile(join(folder(role), file))).length;
+    assert.deepEqual(shipped, Object.fromEntries(Object.entries(PERFECT_CHAOS_RELEASED_POLICIES[role])
+      .map(([file, { bytes }]) => [file, bytes])), role);
   }
 });
 
