@@ -56,10 +56,9 @@ export const LOSS = -1;
 const SEED = 0x5eed504;
 const TRANSFORM_CHANCE = 0.25;
 
-// Fail-closed bounds on one exact solve: about five seconds of classic
-// search, or one second of building a Chaos graph. A candidate that exceeds
-// one is skipped, never guessed, and both counts are deterministic, so the
-// skip is too.
+// Fail-closed bounds on one exact solve. A candidate that exceeds one is
+// skipped, never guessed, and both counts are deterministic, so the skip is
+// too.
 const SOLVER_LIMITS = Object.freeze({ maximumNodes: 500_000, maximumStates: 60_000 });
 
 // ---- actions ----------------------------------------------------------------

@@ -1,0 +1,319 @@
+/// The bounded Chaos search: iterative deepening alpha-beta with a table, and with threats followed past its horizon.
+/// src/ai.js says how deep it looks and checks the move it finds.
+namespace search
+
+/// The third occurrence of a position draws.
+const DRAWING_OCCURRENCE: u64 = 3
+
+/// How far to look: in drops, in turns of the board on top of them, and past the horizon.
+@derive(Copy)
+pub struct Limits {
+    depth: i32
+    turns: i32
+    quiescence: i32
+    table: bool
+}
+
+/// How often a position has occurred.
+@derive(Copy)
+pub struct Seen {
+    key: Cells
+    count: u64
+}
+
+/// The positions that can come round again: those of `Chaos.seen` from `start` on. `mixed` is a number for them and
+/// their counts.
+@derive(Copy)
+struct Path {
+    start: u64
+    mixed: u64
+}
+
+pub struct Chaos {
+    rules: Rules
+    ai: u64
+    limits: Limits
+    nodes: u64
+    table_hits: u64
+    table: Table
+    cutoffs: Cutoffs
+    seen: Vec<Seen>
+    path: Path
+}
+
+/// `seen` holds the positions of the round that can come round again: the ones with as many pieces as the board.
+pub fn Chaos.new(move rules: Rules, ai: u64, limits: Limits, move seen: Vec<Seen>) -> Chaos {
+    let path = Path { start: 0, mixed: seen.fold(0u64) { sum, s => sum.wrapping_add(s.key.mixed().wrapping_mul(s.count)) } }
+    Chaos {
+        rules, ai, limits, nodes: 0, table_hits: 0, table: Table.new(), cutoffs: Cutoffs.new(), seen, path
+    }
+}
+
+fn tie_break(action: u64, cols: u64) -> i32 { if action < FLIP { 1_000_000 + centrality(action, cols) } else { 0 } }
+
+/// Whether a score improves on the best one, or equals it with a better move.
+fn improves(score: i32, best: Choice, maximizing: bool, action: u64, cols: u64) -> bool {
+    if score == best.score { return tie_break(action, cols) > tie_break(best.action, cols) }
+    (score > best.score) == maximizing
+}
+
+fn Chaos.order(s: Chaos, child: Child, player: u64, preferred: u64, ply: i32) -> i32 {
+    if child.outcome is .Draw { return 0 }
+    if child.outcome != .Playing { return if child.outcome == won_by(player) { MATE } else { -MATE } }
+    let order: i32 = if child.action < FLIP { centrality(child.action, s.rules.shape(child.board).cols) } else { -18 }
+    if ply <= 1 {
+        let score = s.rules.shape_score(child.board, s.ai)
+        order += if player == s.ai { score } else { -score }
+    }
+    if preferred == child.action { order += PREFERRED_BONUS }
+    order + s.cutoffs.bonus(child.action, player, ply)
+}
+
+/// Every move that leads somewhere else, best first. Equal ones keep the order drops from the left, flip, clockwise,
+/// counter-clockwise. `wins` are the cells where a drop wins.
+fn Chaos.children(s: Chaos, board: Board, player: u64, wins: Cells, preferred: u64, ply: i32) -> Children {
+    let children = Children.new(board)
+    if s.rules.is_full(board) { return children }
+    s.rules.drops(board, player, wins) { child =>
+        children.add(Child { order: s.order(child, player, preferred, ply), ..child })
+    }
+    for action in FLIP..NO_ACTION {
+        let next = s.rules.turn(board, action)
+        let same = false
+        for i in 0..children.count { if children.list[i].board == next { same = true } }
+        if same { continue }
+        let child = Child { action, board: next, outcome: s.rules.turn_outcome(next, player), order: 0 }
+        children.add(Child { order: s.order(child, player, preferred, ply), ..child })
+    }
+    children
+}
+
+/// Goes on to a child and says whether that is its third occurrence, which draws. Pieces are never removed, so only
+/// positions with as many pieces as the board can come round again, and after a drop there are none but the child.
+fn Chaos.enter(mut s: Chaos, child: Child, player: u64) -> bool {
+    let key = s.rules.key(Position { board: child.board, player: 1 - player })
+    if child.action < FLIP {
+        s.path = Path { start: s.seen.len(), mixed: key.mixed() }
+        s.seen.push(Seen { key, count: 1 })
+        return false
+    }
+    s.path.mixed = s.path.mixed.wrapping_add(key.mixed())
+    for i in s.path.start..s.seen.len() {
+        if s.seen[i].key == key {
+            s.seen[i].count += 1
+            return s.seen[i].count >= DRAWING_OCCURRENCE
+        }
+    }
+    s.seen.push(Seen { key, count: 1 })
+    false
+}
+
+/// Takes the way back, to `path`.
+fn Chaos.leave(mut s: Chaos, child: Child, player: u64, path: Path) {
+    let last = s.seen.len() - 1
+    if child.action < FLIP { s.seen.truncate(last) } else {
+        let key = s.rules.key(Position { board: child.board, player: 1 - player })
+        for i in s.path.start..last + 1 {
+            if s.seen[i].key == key { s.seen[i].count -= 1 }
+        }
+        // What was added last goes first, so an emptied entry is the last one.
+        if s.seen[last].count == 0 { s.seen.truncate(last) }
+    }
+    s.path = path
+}
+
+fn Chaos.occurrences(s: Chaos, board: Board, player: u64) -> u64 {
+    let key = s.rules.key(Position { board, player })
+    for i in s.path.start..s.seen.len() { if s.seen[i].key == key { return s.seen[i].count } }
+    0
+}
+
+/// Whether `player` could win on the spot.
+@inline(always)
+fn Chaos.can_win(s: Chaos, board: Board, player: u64) -> bool {
+    !s.rules.winning_landings(board, player).is_empty() || s.rules.turn_winners(board)[player]
+}
+
+/// Past the horizon only threats are followed: a side that can win at once does, and one that must defend tries every
+/// defence.
+fn Chaos.quiescence(mut s: Chaos, board: Board, player: u64, low: i32, high: i32, ply: i32, remaining: i32) -> i32 {
+    s.nodes += 1
+    let opponent = 1 - player
+    if !s.rules.winning_landings(board, player).is_empty() { return mate(player, s.ai, ply) }
+    let by_turning = s.rules.turn_winners(board)
+    if by_turning[player] { return mate(player, s.ai, ply) }
+    let threats = s.rules.winning_landings(board, opponent).count().to_i32()
+    if remaining <= 0 || threats == 0 && !by_turning[opponent] {
+        return if player == s.ai { s.rules.score(board, s.ai, 0, threats) } else { s.rules.score(board, s.ai, threats, 0) }
+    }
+
+    // The defences are picked before any is searched, as the count of positions shows, and none at all is a loss in two.
+    let children = s.children(board, player, NO_CELLS, NO_ACTION, ply)
+    let defences: [(u64, Option<i32>); 13] = [(0, .None); 13]
+    let count: u64 = 0
+    for i in 0..children.count {
+        let child = children.list[i]
+        let score = final_score(child.outcome, s.ai, ply)
+        if score is .None {
+            if s.occurrences(child.board, opponent) + 1 >= DRAWING_OCCURRENCE {
+                score = .Some(0)
+            } else if s.can_win(child.board, opponent) {
+                continue
+            }
+        }
+        defences[count] = (i, score)
+        count += 1
+    }
+    if count == 0 { return mate(opponent, s.ai, ply + 1) }
+
+    let maximizing = player == s.ai
+    let alpha = low
+    let beta = high
+    let best = if maximizing { -INFINITE } else { INFINITE }
+    for i in 0..count {
+        s.nodes += 1
+        let child = children.list[defences[i].0]
+        let score: i32 = 0
+        if defences[i].1 is .Some(known) { score = known } else {
+            let path = s.path
+            if !s.enter(child, player) {
+                score = s.quiescence(child.board, opponent, alpha, beta, ply + 1, remaining - 1)
+            }
+            s.leave(child, player, path)
+        }
+        if maximizing {
+            best = std.num.max(best, score)
+            alpha = std.num.max(alpha, best)
+        } else {
+            best = std.num.min(best, score)
+            beta = std.num.min(beta, best)
+        }
+        if alpha >= beta { break }
+    }
+    best
+}
+
+/// Depth counts drops. A few turns of the board are searched on top of it; further ones cost a drop each, which keeps
+/// the tree finite.
+fn Chaos.follow(mut s: Chaos, child: Child, player: u64, drops: i32, turns: i32, alpha: i32, beta: i32, ply: i32) -> i32 {
+    s.nodes += 1
+    if final_score(child.outcome, s.ai, ply) is .Some(score) { return score }
+    let free = child.action >= FLIP && turns > 0
+    let path = s.path
+    let score: i32 = 0
+    if !s.enter(child, player) {
+        score = s.minimax(child.board, 1 - player, if free { drops } else { drops - 1 }, if free { turns - 1 } else { turns }, alpha, beta, ply + 1)
+    }
+    s.leave(child, player, path)
+    score
+}
+
+fn Chaos.minimax(mut s: Chaos, board: Board, player: u64, drops: i32, turns: i32, low: i32, high: i32, ply: i32) -> i32 {
+    if drops <= 0 { return s.quiescence(board, player, low, high, ply, s.limits.quiescence) }
+    s.nodes += 1
+
+    let alpha = low
+    let beta = high
+    let key = s.rules.key(Position { board, player })
+    // Most positions are alone, having just been dropped into.
+    let others = if s.seen.len() - s.path.start == 1 { 0 } else { s.path.mixed }
+    let preferred = NO_ACTION
+    if s.limits.table && s.table.find(key, others) is .Some(known) {
+        s.table_hits += 1
+        preferred = known.best.to_u64()
+        // Only a score searched just as deep, as far from the root, stands in for the search: then the table never
+        // changes a score.
+        if known.depth.to_i32() == drops && known.ply.to_i32() == ply {
+            match known.bound {
+                .Exact => return known.score
+                .Lower => alpha = std.num.max(alpha, known.score)
+                .Upper => beta = std.num.min(beta, known.score)
+            }
+            if alpha >= beta { return known.score }
+        }
+    }
+
+    let children = s.children(board, player, s.rules.winning_landings(board, player), preferred, ply)
+    if children.count == 0 { return 0 }
+    let cols = s.rules.shape(board).cols
+    let maximizing = player == s.ai
+    let best = Choice { action: children.list[0].action, score: if maximizing { -INFINITE } else { INFINITE } }
+    for i in 0..children.count {
+        let child = children.list[i]
+        let score = s.follow(child, player, drops, turns, alpha, beta, ply)
+        if improves(score, best, maximizing, child.action, cols) { best = Choice { action: child.action, score } }
+        if maximizing { alpha = std.num.max(alpha, best.score) } else { beta = std.num.min(beta, best.score) }
+        if alpha >= beta {
+            s.cutoffs.record(child.action, player, drops, ply)
+            break
+        }
+    }
+
+    if s.limits.table {
+        let bound: Bound = if best.score <= low { .Upper } else if best.score >= high { .Lower } else { .Exact }
+        s.table.store(Entry {
+            key, others, score: best.score, depth: drops.to_u8(), ply: ply.to_u8(), bound, best: best.action.to_u8()
+        })
+    }
+    best.score
+}
+
+fn Chaos.root(mut s: Chaos, position: Position, drops: i32, preferred: u64, low: i32, high: i32) -> Choice {
+    let player = position.player
+    let children = s.children(position.board, player, s.rules.winning_landings(position.board, player), preferred, 0)
+    if children.count == 0 { return Choice { action: NO_ACTION, score: 0 } }
+    let cols = s.rules.shape(position.board).cols
+    let maximizing = player == s.ai
+    let alpha = low
+    let beta = high
+    let best = Choice { action: children.list[0].action, score: if maximizing { -INFINITE } else { INFINITE } }
+    for i in 0..children.count {
+        let child = children.list[i]
+        // Searched with alpha (or beta) at the best score, a worse child can come back with exactly that score, a
+        // bound rather than its value. A child that would win the tie on its move is searched one point wider, so a
+        // returned best score is exact. While the root itself fails low (or high) its result is searched again anyway.
+        let wins_ties = tie_break(child.action, cols) > tie_break(best.action, cols)
+        let least = if wins_ties && maximizing && best.score > low { std.num.min(alpha, best.score - 1) } else { alpha }
+        let most = if wins_ties && !maximizing && best.score < high { std.num.max(beta, best.score + 1) } else { beta }
+        let score = s.follow(child, player, drops, s.limits.turns, least, most, 0)
+        if improves(score, best, maximizing, child.action, cols) { best = Choice { action: child.action, score } }
+        if maximizing { alpha = std.num.max(alpha, best.score) } else { beta = std.num.min(beta, best.score) }
+        if alpha >= beta { break }
+    }
+    best
+}
+
+/// Looks one drop deeper at a time, tries the move `first` first, and reports each finished depth.
+pub fn Chaos.run(mut s: Chaos, position: Position, first: u64, cells: i32, report: Found -> ()) -> Found {
+    let best = Found { action: first, score: 0 }
+    for depth in 1..=s.limits.depth {
+        let found = s.deepen(position, depth, best)
+        if found.action == NO_ACTION { break }
+        best = found
+        report(best)
+        if best.score.abs() >= MATE - depth - 1 { break }
+    }
+
+    // A turn of the board can look good only because the horizon hides the answer, so it is looked at one drop deeper.
+    // A result that is already proven, won or lost, needs no deeper look.
+    let depth = s.limits.depth + 1
+    if best.action >= FLIP && best.action != NO_ACTION && best.score.abs() < MATE / 2 && depth <= cells
+        && !s.ends_round(position, best.action) {
+        best = Found { verified: true, ..s.deepen(position, depth, best) }
+        report(best)
+    }
+    Found { nodes: s.nodes, table_hits: s.table_hits, ..best }
+}
+
+/// Searches to a depth, with the last result as a guide.
+fn Chaos.deepen(mut s: Chaos, position: Position, depth: i32, last: Found) -> Found {
+    let choice = aspiration(depth, last.score) { low, high => s.root(position, depth, last.action, low, high) }
+    Found { action: choice.action, score: choice.score, depth, nodes: s.nodes, table_hits: s.table_hits }
+}
+
+/// Whether a turn of the board decides or draws the round by itself.
+fn Chaos.ends_round(s: Chaos, position: Position, action: u64) -> bool {
+    let next = s.rules.turn(position.board, action)
+    s.rules.turn_outcome(next, position.player) != .Playing
+        || s.occurrences(next, 1 - position.player) + 1 >= DRAWING_OCCURRENCE
+}

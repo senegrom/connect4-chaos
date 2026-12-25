@@ -1,0 +1,126 @@
+/// What the two bounded searches have in common: scores, children in the order worth searching, and the window that
+/// widens.
+namespace search
+
+pub const INFINITE: i32 = 1_000_000_000
+pub const MATE: i32 = 10_000_000
+pub const PREFERRED_BONUS: i32 = 4_000_000
+const FIRST_KILLER_BONUS: i32 = 240_000
+const SECOND_KILLER_BONUS: i32 = 120_000
+const HISTORY_LIMIT: i32 = 100_000
+
+@derive(Copy)
+pub struct Choice {
+    action: u64
+    score: i32
+}
+
+/// The best move so far, the depth it was found at and the work done. `verified` marks a turn of the board that was
+/// looked at one drop deeper.
+@derive(Copy)
+pub struct Found {
+    action: u64
+    score: i32
+    depth: i32 = 0
+    nodes: u64 = 0
+    table_hits: u64 = 0
+    verified: bool = false
+}
+
+/// What a round is worth to the AI that ends with this move; nothing yet while it goes on. Sooner wins and later losses
+/// are better.
+@inline(always)
+pub fn final_score(outcome: Outcome, ai: u64, ply: i32) -> Option<i32> {
+    match outcome {
+        .Playing => .None
+        .Draw => .Some(0)
+        .RedWon => .Some(mate(RED, ai, ply))
+        .YellowWon => .Some(mate(YELLOW, ai, ply))
+    }
+}
+
+@inline(always)
+pub fn mate(winner: u64, ai: u64, ply: i32) -> i32 { if winner == ai { MATE - ply } else { ply - MATE } }
+
+/// What a drop near the middle is worth: twelve points per column.
+pub fn centrality(column: u64, cols: u64) -> i32 {
+    12 * cols.to_i32() - 6 * (2 * column.to_i32() - (cols.to_i32() - 1)).abs()
+}
+
+/// Searches a narrow window around the last score, then a wider one, then all.
+pub fn aspiration(depth: i32, previous: i32, search: (i32, i32) -> Choice) -> Choice {
+    if depth >= 4 && previous.abs() < MATE / 2 {
+        for wider in 0..2i32 {
+            let width = (180 + depth * 22) * if wider == 0 { 1 } else { 4 }
+            let choice = search(previous - width, previous + width)
+            if choice.score > previous - width && choice.score < previous + width { return choice }
+        }
+    }
+    search(-INFINITE, INFINITE)
+}
+
+@derive(Copy)
+pub struct Child {
+    action: u64
+    board: Board
+    outcome: Outcome
+    order: i32
+}
+
+/// Up to thirteen children, best first.
+pub struct Children {
+    list: [Child; 13]
+    count: u64
+}
+
+pub fn Children.new(board: Board) -> Children {
+    Children { list: [Child { action: NO_ACTION, board, outcome: .Playing, order: 0 }; 13], count: 0 }
+}
+
+/// The boards after each drop with the way it leaves the round, for a player who wins on the cells `wins`.
+@inline(always)
+pub fn Rules.drops(r: Rules, board: Board, player: u64, wins: Cells, take: Child -> ()) {
+    let landing = r.landing(board)
+    for column in 0..r.shape(board).cols {
+        let cell = landing.and(r.shape(board).columns[column])
+        if cell.is_empty() { continue }
+        let next = board.with(cell, player)
+        let outcome: Outcome = if !cell.and(wins).is_empty() { won_by(player) } else if r.is_full(next) { .Draw } else { .Playing }
+        take(Child { action: column, board: next, outcome, order: 0 })
+    }
+}
+
+/// Puts a child behind all that are at least as good.
+@inline(always)
+pub fn Children.add(mut c: Children, child: Child) {
+    let at = c.count
+    while at > 0 && c.list[at - 1].order < child.order {
+        c.list[at] = c.list[at - 1]
+        at -= 1
+    }
+    c.list[at] = child
+    c.count += 1
+}
+
+/// The moves that have cut searches short: how often and how deep by player and move, and the last two by distance from
+/// the root.
+pub struct Cutoffs {
+    history: [[i32; 13]; 2]
+    killers: Vec<[u64; 2]>
+}
+
+pub fn Cutoffs.new() -> Cutoffs { Cutoffs { history: [[0; 13]; 2], killers: [] } }
+
+@inline(always)
+pub fn Cutoffs.bonus(c: Cutoffs, action: u64, player: u64, ply: i32) -> i32 {
+    let killers = if ply.to_u64() < c.killers.len() { c.killers[ply.to_u64()] } else { [NO_ACTION, NO_ACTION] }
+    let killer = if killers[0] == action { FIRST_KILLER_BONUS } else if killers[1] == action { SECOND_KILLER_BONUS } else { 0 }
+    c.history[player][action] + killer
+}
+
+pub fn Cutoffs.record(mut c: Cutoffs, action: u64, player: u64, depth: i32, ply: i32) {
+    while c.killers.len() <= ply.to_u64() { c.killers.push([NO_ACTION, NO_ACTION]) }
+    let first = c.killers[ply.to_u64()][0]
+    if first != action { c.killers[ply.to_u64()] = [action, first] }
+    c.history[player][action] = std.num.min(c.history[player][action] + depth * depth * 16, HISTORY_LIMIT)
+}

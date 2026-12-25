@@ -52,6 +52,49 @@ jobs:
           bash scripts/build-site.sh _site
           BROWSER_SMOKE_ROOT=_site npm run test:browser
 
+  # The search the page runs, from its source: checked, tested, and built again
+  # to be compared with the module in src/ (search/README.md).
+  search:
+    # Not ubuntu-latest: this image has LLVM 21.1.8, which gives the same bytes
+    # as the build that was committed.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      BLOOD_CC: /usr/bin/clang-21
+      BLOOD_WASM_LD: /usr/bin/wasm-ld-21
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install Blood
+        shell: bash
+        run: |
+          "$BLOOD_CC" --version
+          archive=blood-0.0.21-linux-x86_64.tar.gz
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 -O "https://github.com/anomalyco/blood/releases/download/v0.0.21/$archive"
+          echo "d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c  $archive" | sha256sum --check
+          mkdir blood && tar -xzf "$archive" -C blood
+          echo "$PWD/blood" >> "$GITHUB_PATH"
+
+      - name: Check and test
+        working-directory: search
+        run: |
+          blood check
+          blood lint
+          blood test
+
+      - name: Build it again and compare
+        run: node scripts/build-search.mjs --check
+
   # The shipped network and the batched search the page runs on it, scored on
   # positions where exactly one move keeps a proved win. It needs the 106 MB
   # model and a few minutes of inference, so it is a job of its own rather
@@ -179,7 +222,7 @@ jobs:
     uses: ./.github/workflows/verify-perfect-chaos-prefix.yml
 
   pages:
-    needs: [test, neural-strength, training-regressions, native-concurrency, native-portability, browser-regressions, security-regressions, strategy-proof, classic-policies, chaos-prefix]
+    needs: [test, search, neural-strength, training-regressions, native-concurrency, native-portability, browser-regressions, security-regressions, strategy-proof, classic-policies, chaos-prefix]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     permissions:
       contents: read

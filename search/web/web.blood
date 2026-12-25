@@ -1,0 +1,185 @@
+/// The searches as the page's AI worker calls them. src/search-kernel.js holds the other side.
+///
+/// A call is numbers in and numbers out. While a search runs, each progress report is written where the answer will be,
+/// and the page is told to read it.
+namespace search.web
+
+extern service Page {
+    fn progress() = "progress";
+}
+
+/// A position and how the page wants it searched: rows, columns, the line length, the player to move, the AI, six
+/// settings that depend on the search, the cells, and then each position the round has seen with as many pieces.
+struct Request {
+    rows: u64
+    cols: u64
+    connect: u64
+    player: u64
+    ai: u64
+    settings: [i32]
+    cells: [i32]
+    seen: [i32]
+}
+
+fn Request.of(numbers: [i32]) -> Request {
+    let rows = numbers[0].to_u64()
+    let cols = numbers[1].to_u64()
+    let cells = 11 + rows * cols
+    Request {
+        rows, cols, connect: numbers[2].to_u64(), player: numbers[3].to_u64() - 1, ai: numbers[4].to_u64() - 1
+        settings: numbers[5..11], cells: numbers[11..cells], seen: numbers[cells..]
+    }
+}
+
+fn Request.rules(r: Request) -> search.Rules { search.Rules.new(r.rows, r.cols, r.connect) }
+
+/// The same for the searches of boards that fit in one word.
+fn Request.grid(r: Request) -> search.Grid { search.Grid.new(r.rows, r.cols, r.connect) }
+
+fn Request.position(r: Request, rules: search.Rules) -> search.Position {
+    search.Position { board: rules.read(r.rows, r.cells), player: r.player }
+}
+
+/// Each one is its rows, its player, its count and its cells.
+fn Request.occurrences(r: Request, rules: search.Rules) -> Vec<search.Seen> {
+    let list: Vec<search.Seen> = []
+    let length = 3 + r.cells.len()
+    for i in 0..r.seen.len() / length {
+        let numbers = r.seen[i * length..(i + 1) * length]
+        let board = rules.read(numbers[0].to_u64(), numbers[3..])
+        list.push(search.Seen { key: rules.key(search.Position { board, player: numbers[1].to_u64() - 1 }), count: numbers[2].to_u64() })
+    }
+    list
+}
+
+/// A move as the page numbers it: -1 is none.
+fn action_of(number: i32) -> u64 { if number < 0 { search.NO_ACTION } else { number.to_u64() } }
+fn number_of(action: u64) -> f64 { if action == search.NO_ACTION { -1.0 } else { action.to_f64() } }
+
+fn put(mut answer: [f64], found: search.Found) {
+    answer[0] = number_of(found.action)
+    answer[1] = found.score.to_f64()
+    answer[2] = found.depth.to_f64()
+    answer[3] = found.nodes.to_f64()
+    answer[4] = found.table_hits.to_f64()
+    answer[5] = if found.verified { 1.0 } else { 0.0 }
+}
+
+/// The bounded Chaos search. Settings: depth, extra turns of the board, quiescence depth, whether to use the table, and
+/// the move to try first.
+@export("search_chaos")
+pub fn search_chaos(numbers: [i32], mut answer: [f64]) needs { Page } {
+    let r = Request.of(numbers)
+    let rules = r.rules()
+    let position = r.position(rules)
+    let seen = r.occurrences(rules)
+    let limits = search.Limits { depth: r.settings[0], turns: r.settings[1], quiescence: r.settings[2], table: r.settings[3] != 0 }
+    let search = search.Chaos.new(move rules, r.ai, limits, move seen)
+    let found = search.run(position, action_of(r.settings[4]), (r.rows * r.cols).to_i32()) { found =>
+        put(mut answer, found)
+        Page.progress()
+    }
+    put(mut answer, found)
+}
+
+/// The bounded classic search. Settings: depth, quiescence depth, and the drop to try first.
+@export("search_classic")
+pub fn search_classic(numbers: [i32], mut answer: [f64]) needs { Page } {
+    let r = Request.of(numbers)
+    let rules = r.rules()
+    let position = r.position(rules)
+    let search = search.Classic.new(move rules, r.ai, r.settings[1])
+    let found = search.run(position, action_of(r.settings[2]), r.settings[0]) { found =>
+        put(mut answer, found)
+        Page.progress()
+    }
+    put(mut answer, found)
+}
+
+/// The bounded search of the standard board. Settings: table bits and depth.
+@export("search_standard")
+pub fn search_standard(numbers: [i32], mut answer: [f64]) needs { Page } {
+    let r = Request.of(numbers)
+    let stones = search.STANDARD.read(r.cells, r.player)
+    let found = search.Standard.run(stones, r.settings[1].to_u64(), r.settings[0].to_u64()) { found =>
+        put(mut answer, found)
+        Page.progress()
+    }
+    put(mut answer, found)
+}
+
+/// The exact search of the standard board. Setting: table bits.
+@export("solve_standard")
+pub fn solve_standard(numbers: [i32], mut answer: [f64]) needs { Page } {
+    let r = Request.of(numbers)
+    solve(r, search.Exact.new(r.grid(), std.u64.MAX, true), mut answer)
+}
+
+/// The exact search of any classic board of up to 7 by 7 cells. Settings: table bits, and the most positions to look at
+/// as the low and the high half of a number, no limit if that is negative.
+@export("solve_classic")
+pub fn solve_classic(numbers: [i32], mut answer: [f64]) needs { Page } {
+    let r = Request.of(numbers)
+    // A negative half makes it larger than any count.
+    let limit = r.settings[2].to_u64() << 32u64 | r.settings[1].to_u32().to_u64()
+    solve(r, search.Exact.new(r.grid(), limit, false), mut answer)
+}
+
+/// Answers with 1, the column, the outcome for the player to move, positions and table hits. The first number is 0 in a
+/// progress report, and 2 when the limit was passed.
+fn solve(r: Request, move solver: search.Exact, mut answer: [f64]) needs { Page } {
+    let nothing = search.Choice { action: search.NO_ACTION, score: 0 }
+    let best = solver.run(solver.grid.read(r.cells, r.player), r.settings[0].to_u64()) { s =>
+        put_outcome(mut answer, 0.0, nothing, s.nodes, s.table_hits)
+        Page.progress()
+    } catch { search.LimitPassed {} => return put_outcome(mut answer, 2.0, nothing, solver.nodes, 0) }
+    put_outcome(mut answer, 1.0, best, solver.nodes, solver.table_hits)
+}
+
+fn put_outcome(mut answer: [f64], state: f64, best: search.Choice, nodes: u64, table_hits: u64) {
+    answer[0] = state
+    answer[1] = number_of(best.action)
+    answer[2] = best.score.to_f64()
+    answer[3] = nodes.to_f64()
+    answer[4] = table_hits.to_f64()
+}
+
+/// The exact value of a Chaos endgame. Setting: the most positions to look at. The answer is 1, the move, the value for
+/// the player to move, the plies to a win or a loss (0 for a draw) and the number of positions; or 2 and at the end the
+/// limit, if that would be too many.
+@export("solve_chaos")
+pub fn solve_chaos(numbers: [i32], mut answer: [f64]) {
+    let r = Request.of(numbers)
+    let rules = r.rules()
+    let position = r.position(rules)
+    let most = r.settings[0].to_u64()
+    let .Some(solved) = search.Solved.of(move rules, position, most) else {
+        write(mut answer, 0, [2.0, -1.0, 0.0, 0.0, most.to_f64()])
+        return
+    }
+    write(mut answer, 0, [1.0, number_of(solved.action), solved.value.to_f64(), solved.plies.to_f64(), solved.positions.to_f64()])
+}
+
+/// Bounds on the value of a Chaos position and of its moves. Settings: how many drops to look ahead, and the most
+/// positions to look at. The answer is 1, the move, the lower and the upper bound, the number of positions and that of
+/// the moves, and each move with its bounds, the better ones first; or 2 and at the end the limit, as above.
+@export("prove_chaos")
+pub fn prove_chaos(numbers: [i32], mut answer: [f64]) {
+    let r = Request.of(numbers)
+    let rules = r.rules()
+    let position = r.position(rules)
+    let most = r.settings[1].to_u64()
+    let .Some(proof) = search.Proof.of(move rules, position, r.settings[0].to_u64(), most) else {
+        write(mut answer, 0, [2.0, -1.0, 0.0, 0.0, most.to_f64()])
+        return
+    }
+    write(mut answer, 0, [1.0, number_of(proof.action), proof.lower.to_f64(), proof.upper.to_f64(), proof.positions.to_f64(), proof.moves.len().to_f64()])
+    for i in 0..proof.moves.len() {
+        let way = proof.moves[i]
+        write(mut answer, 6 + 3 * i, [number_of(way.action), way.lower.to_f64(), way.upper.to_f64()])
+    }
+}
+
+fn write(mut answer: [f64], at: u64, numbers: [f64]) {
+    for i in 0..numbers.len() { answer[at + i] = numbers[i] }
+}

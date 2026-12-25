@@ -1,0 +1,438 @@
+/// Chaos as a finite graph: the exact value of an endgame, for src/chaos-solver.js, and bounds on the value of any
+/// position from looking some drops ahead, for src/chaos-proof.js.
+///
+/// A turn of the board passes the move without placing a piece, so rounds can go in circles, and a search by depth never
+/// sees the end of them. Here every position is visited once. Then the results are passed back from where the round ends
+/// to the positions before, and a position that no result reaches is a draw: there the round can go on for ever.
+///
+/// Which of several equally good moves is played depends on the order of all this, so the order is that of the solvers
+/// in tests/reference, which came first. What is known of a position stands in a few long lists, at its number: 2,000,000 positions take 40 to 60 MB.
+namespace search
+
+/// What a move leads to.
+@derive(Copy, Eq)
+pub enum Target {
+    Won
+    Lost
+    Drawn
+    /// A position further on than the bounds look.
+    Beyond
+    /// A position, by its number.
+    Node(u32)
+}
+
+/// A move, what it leads to, and bounds on what it is worth to the player who makes it: 1 a win, 0 a draw, -1 a loss.
+@derive(Copy)
+pub struct Way {
+    action: u64
+    to: Target
+    lower: i32 = 0
+    upper: i32 = 0
+}
+
+/// There are more positions than allowed.
+@derive(Copy)
+struct TooMany {}
+
+/// The positions found so far. A position counts as one with its mirror image, and with the one that has the colours and
+/// the player to move swapped. So each is kept as its player to move sees it, as Red, and the way round that comes first.
+struct Atlas {
+    rules: Rules
+    /// 1 where it also counts whose turn it really is, else 0.
+    sides: u64
+    most: u64
+    /// The positions in the order they were found: Rules.key in one word.
+    words: Vec<u64>
+    /// A position's number plus one, at the place its word hashes to or behind it. 0 is a free place.
+    places: Vec<u32>
+    shift: u64
+}
+
+fn Atlas.new(move rules: Rules, sides: u64, most: u64) -> Atlas {
+    // The two highest bits of a word say whose turn it is and which way round the board lies.
+    for s in rules.shapes { assert s.cols * s.stride <= 62 }
+    let shift = (2 * most - 1).leading_zeros()
+    Atlas { rules, sides, most, words: Vec.with_capacity(most), places: Vec.filled(1u64 << (64 - shift), 0), shift }
+}
+
+/// A position whose moves are followed.
+struct Visit {
+    board: Board
+    mirrored: Board
+    /// The cells where a drop wins.
+    wins: Cells
+    /// Whose turn it really is: 0 is the first position's player.
+    player: u64
+}
+
+fn Atlas.visit(a: Atlas, number: u64) -> Visit {
+    let word = a.words[number]
+    let board = Board { pieces: [NO_CELLS; 2], turned: word >> 63u64 == 1 }
+    let s = a.rules.shape(board)
+    // The cells below the highest bit of a column are occupied, by Yellow where they are set.
+    let reached = word
+    for _ in 0..s.rows { reached = reached | reached >> 1u64 & s.cells.low }
+    let occupied = reached >> 1u64 & s.cells.low
+    board.pieces = [Cells { low: occupied & ~word }, Cells { low: occupied & word }]
+    Visit { board, mirrored: a.rules.reflected(board), wins: a.rules.winning_landings(board, RED), player: word >> 62u64 & 1 }
+}
+
+/// Where a move leads, if there is one. `last` says that one more piece is beyond the horizon.
+fn Atlas.follow(mut a: Atlas, from: Visit, action: u64, last: bool) -> Option<Target> fails { TooMany } {
+    let player = from.player ^ a.sides
+    if action < FLIP {
+        let cell = a.rules.landing(from.board).and(a.rules.shape(from.board).columns[action])
+        if cell.is_empty() { return .None }
+        if !cell.and(from.wins).is_empty() { return .Some(.Won) }
+        let next = from.board.with(cell, RED)
+        if a.rules.is_full(next) { return .Some(.Drawn) }
+        if last { return .Some(.Beyond) }
+        let s = a.rules.shape(next)
+        let mirrored = from.mirrored.with(a.rules.landing(from.mirrored).and(s.columns[s.cols - 1 - action]), RED)
+        return .Some(.Node(a.number(next.swapped(), mirrored.swapped(), player)?))
+    }
+    let next = a.rules.turn(from.board, action)
+    match a.rules.turn_outcome(next, RED) {
+        .RedWon => .Some(.Won)
+        .YellowWon => .Some(.Lost)
+        .Playing | .Draw => .Some(.Node(a.number(next.swapped(), a.rules.reflected(next).swapped(), player)?))
+    }
+}
+
+/// The number of a position, given with its mirror image. It gets a new one if it was not found before.
+fn Atlas.number(mut a: Atlas, board: Board, mirrored: Board, player: u64) -> u32 fails { TooMany } {
+    let kept = if a.rules.comes_first(mirrored, board) { mirrored } else { board }
+    let key = a.rules.key(Position { board: kept, player })
+    let word = key.low | key.high
+    let at = word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> a.shift
+    while a.places[at] != 0 {
+        let number = a.places[at] - 1
+        if a.words[number.to_u64()] == word { return number }
+        at = at + 1 & a.places.len() - 1
+    }
+    if a.words.len() == a.most { fail TooMany {} }
+    a.words.push(word)
+    a.places[at] = a.words.len().to_u32()
+    a.places[at] - 1
+}
+
+/// The colours swapped.
+@inline(always)
+fn Board.swapped(b: Board) -> Board { Board { pieces: [b.pieces[YELLOW], b.pieces[RED]], turned: b.turned } }
+
+/// The mirror image of a board that fits into one word.
+fn Rules.reflected(r: Rules, board: Board) -> Board {
+    let s = r.shape(board)
+    let column = (1u64 << s.stride) - 1
+    let red: u64 = 0
+    let yellow: u64 = 0
+    let at: u64 = 0
+    for _ in 0..s.cols {
+        red = red << s.stride | board.pieces[RED].low >> at & column
+        yellow = yellow << s.stride | board.pieces[YELLOW].low >> at & column
+        at += s.stride
+    }
+    Board { pieces: [Cells { low: red }, Cells { low: yellow }], turned: board.turned }
+}
+
+/// Whether board `a` comes before `b`: cell by cell from the top left, an empty cell before a red one and that before a
+/// yellow one.
+@inline(always)
+fn Rules.comes_first(r: Rules, a: Board, b: Board) -> bool {
+    let s = r.shape(a)
+    let differs = (a.pieces[RED].low ^ b.pieces[RED].low) | (a.pieces[YELLOW].low ^ b.pieces[YELLOW].low)
+    for step in 1..=s.rows {
+        let row = s.rows - step
+        let cells = differs >> row & s.bottoms.low
+        if cells == 0 { continue }
+        let first = (cells & ~(cells - 1)) << row
+        return (b.pieces[YELLOW].low | b.pieces[RED].low & ~a.pieces[YELLOW].low) & first != 0
+    }
+    false
+}
+
+/// Where the moves lead, position after position.
+struct Edges {
+    /// How many moves of a position go on. The highest bits: it is won on the spot, if the first position's player (64)
+    /// or the other one (128) wins everything beyond the horizon.
+    facts: Vec<u8>
+    /// Where they go on to, in parts: a single list would double, and ask for up to twice its size.
+    children: Vec<Vec<u32>>
+    /// The first position's moves: drops from the left, flip, clockwise, counter-clockwise.
+    ways: Vec<Way>
+}
+
+const Edges.WON_AT_ONCE: u8 = 192
+const Edges.PART: u64 = 65_536
+
+/// In place of a position: a drawn end, which never turns out to be lost.
+const Edges.DRAWN: u32 = 0xffff_ffff
+
+/// Finds every position that can come up within `drops` drops, if there are no more than `most`.
+fn Edges.explore(move rules: Rules, first: Board, drops: u64, sides: u64, most: u64) -> Edges fails { TooMany } {
+    // With this many pieces, one more is beyond the horizon.
+    let horizon = first.occupied().count() + drops - 1
+    let atlas = Atlas.new(move rules, sides, most)
+    let _ = atlas.number(first, atlas.rules.reflected(first), 0)?
+    let edges = Edges { facts: Vec.with_capacity(most), children: [], ways: [] }
+    let part: Vec<u32> = Vec.with_capacity(Edges.PART)
+    let number: u64 = 0
+    while number < atlas.words.len() {
+        let from = atlas.visit(number)
+        let last = from.board.occupied().count() == horizon
+        if part.len() + NO_ACTION > Edges.PART { edges.children.push(std.mem.replace(mut part, Vec.with_capacity(Edges.PART))) }
+        let start = part.len()
+        let facts: u8 = 0
+        for action in 0..NO_ACTION {
+            let .Some(to) = atlas.follow(from, action, last)? else { continue }
+            if number == 0 { edges.ways.push(Way { action, to }) }
+            match to {
+                .Won => facts = Edges.WON_AT_ONCE
+                .Lost => {}
+                .Drawn => part.push(Edges.DRAWN)
+                .Beyond => facts = facts | 64u8 << from.player.to_u8()
+                .Node(child) => part.push(child)
+            }
+        }
+        // Where a win is at hand, nothing depends on the other moves.
+        if facts == Edges.WON_AT_ONCE { part.truncate(start) }
+        edges.facts.push(facts | (part.len() - start).to_u8())
+        number += 1
+    }
+    edges.children.push(move part)
+    edges
+}
+
+/// Every position by its number, and what leads to it.
+struct Graph {
+    facts: Vec<u8>
+    /// The positions with a move to position i are parents[first[i]..first[i + 1]], in order.
+    first: Vec<u32>
+    parents: Vec<u32>
+    ways: Vec<Way>
+}
+
+fn Edges.reversed(move e: Edges) -> Graph {
+    let Edges { facts, children, ways } = move e
+    let first: Vec<u32> = Vec.filled(facts.len() + 2, 0)
+    for part in children {
+        for child in part { if child != Edges.DRAWN { first[child.to_u64() + 2] += 1 } }
+    }
+    for i in 2..first.len() { first[i] += first[i - 1] }
+    // first[i + 1] is where the next position with a move to position i goes, and in the end where they stop.
+    let parents: Vec<u32> = Vec.filled(first[first.len() - 1].to_u64(), 0)
+    let parent: u64 = 0
+    let left = facts[0] & ~Edges.WON_AT_ONCE
+    for part in children {
+        for child in part {
+            while left == 0 {
+                parent += 1
+                left = facts[parent] & ~Edges.WON_AT_ONCE
+            }
+            left -= 1
+            if child == Edges.DRAWN { continue }
+            let after = child.to_u64() + 1
+            parents[first[after].to_u64()] = parent.to_u32()
+            first[after] += 1
+        }
+    }
+    Graph { facts, first, parents, ways }
+}
+
+/// A binary heap like the one in tests/reference: the order of equal entries comes from how it works. An entry is a position and, in
+/// its lowest bit, whether it was decided in an odd number of plies: as a heap only ever holds one number of plies and the
+/// next, that is enough to compare two. For the same reason a new entry never moves up.
+struct Heap {
+    entries: Vec<u32>
+}
+
+fn Heap.push(mut h: Heap, number: u32, plies: u32) { h.entries.push(number << 1u32 | plies & 1) }
+
+/// Whether there is an entry at this place that was decided in as many plies as the one given.
+@inline(always)
+fn Heap.has(h: Heap, at: u64, entry: u32) -> bool { at < h.entries.len() && (h.entries[at] ^ entry) & 1 == 0 }
+
+fn Heap.pop(mut h: Heap) -> u32 {
+    let first = h.entries[0]
+    let last = h.entries[h.entries.len() - 1]
+    h.entries.truncate(h.entries.len() - 1)
+    if h.entries.len() == 0 { return first }
+    // The last entry takes the place of the first, and below it those that were decided sooner move up.
+    let at: u64 = 0
+    if (last ^ first) & 1 == 1 {
+        loop {
+            let left = 2 * at + 1
+            let below = if h.has(left, first) { left } else if h.has(left + 1, first) { left + 1 } else { break }
+            h.entries[at] = h.entries[below]
+            at = below
+        }
+    }
+    h.entries[at] = last
+    first
+}
+
+/// Who wins where, given who wins everything beyond the horizon.
+struct Values {
+    /// How many moves of each position are not known to lose. One with none is lost, and one that is neither lost nor
+    /// WON is drawn.
+    open: Vec<u8>
+    /// In how many plies the first position is won or lost, and what the move leads to that decides it.
+    plies: u32
+    by: Target
+}
+
+const Values.WON: u8 = 255
+
+fn Values.is_decided(v: Values, number: u64) -> bool { v.open[number] == 0 || v.open[number] == Values.WON }
+
+/// Passes the results back, the quickest first: a position is won once a move leads to a lost one, and lost once every
+/// move leads to a won one.
+fn Graph.values(g: Graph, winner: u8) -> Values {
+    let v = Values { open: Vec.with_capacity(g.facts.len()), plies: 0, by: .Drawn }
+    let heap = Heap { entries: Vec.with_capacity(g.facts.len()) }
+    for number in 0..g.facts.len() {
+        let facts = g.facts[number]
+        v.open.push(if facts >> 6 + winner & 1 == 1 { Values.WON } else { facts & ~Edges.WON_AT_ONCE })
+        if v.is_decided(number) { heap.push(number.to_u32(), 1) }
+    }
+    if v.is_decided(0) {
+        v.plies = 1
+        v.by = if v.open[0] == Values.WON { .Won } else { .Lost }
+    }
+    let plies: u32 = 1
+    while heap.entries.len() > 0 {
+        let entry = heap.pop()
+        if entry & 1 != plies & 1 { plies += 1 }
+        let child = (entry >> 1u32).to_u64()
+        let lost = v.open[child] == 0
+        for parent in g.parents[g.first[child].to_u64()..g.first[child + 1].to_u64()] {
+            let number = parent.to_u64()
+            if v.is_decided(number) { continue }
+            v.open[number] = if lost { Values.WON } else { v.open[number] - 1 }
+            if !v.is_decided(number) { continue }
+            heap.push(parent, plies + 1)
+            if number == 0 {
+                v.plies = plies + 1
+                v.by = .Node(child.to_u32())
+            }
+        }
+    }
+    v
+}
+
+/// The value of a position for the player to move.
+fn Values.of(v: Values, number: u64) -> i32 {
+    if v.open[number] == Values.WON { 1 } else if v.open[number] == 0 { -1 } else { 0 }
+}
+
+/// What a move is worth, given what one beyond the horizon is.
+fn Values.worth(v: Values, to: Target, beyond: i32) -> i32 {
+    match to {
+        .Won => 1
+        .Lost => -1
+        .Drawn => 0
+        .Beyond => beyond
+        .Node(number) => -v.of(number.to_u64())
+    }
+}
+
+/// Puts bounds on the first position's moves, and the better ones first.
+fn Graph.weigh(mut g: Graph, low: Values, high: Values, cols: u64) {
+    for way in mut g.ways {
+        way.lower = low.worth(way.to, -1)
+        way.upper = high.worth(way.to, 1)
+    }
+    g.sort(cols)
+}
+
+fn Graph.sort(mut g: Graph, cols: u64) {
+    for i in 1..g.ways.len() {
+        let at = i
+        while at > 0 && g.ways[at].order(cols) > g.ways[at - 1].order(cols) {
+            g.ways.swap(at - 1, at)
+            at -= 1
+        }
+    }
+}
+
+/// The better a move, the higher: by its lower bound, then its upper one. Else a drop is the better the nearer the middle
+/// it is, and the left one of two; then come flip, clockwise and counter-clockwise.
+fn Way.order(w: Way, cols: u64) -> i32 {
+    let central = if w.action < FLIP { centrality(w.action, cols) } else { 0 }
+    (3 * w.lower + w.upper) * 100_000 + central * 100 - w.action.to_i32()
+}
+
+/// The first of the moves that lead there.
+fn Graph.move_to(g: Graph, to: Target) -> u64 {
+    for way in g.ways { if way.to == to { return way.action } }
+    NO_ACTION
+}
+
+/// How the first position of a graph lies to the real one.
+@derive(Copy)
+struct View {
+    cols: u64
+    mirrored: bool
+}
+
+/// The board as its player to move sees it, and how the graph from there lies to it.
+fn View.of(rules: Rules, position: Position) -> (Board, View) {
+    let board = if position.player == RED { position.board } else { position.board.swapped() }
+    (board, View { cols: rules.shape(board).cols, mirrored: rules.comes_first(rules.reflected(board), board) })
+}
+
+/// The real move for one of the graph's.
+fn View.action(v: View, action: u64) -> u64 {
+    if !v.mirrored || action == FLIP { return action }
+    if action < FLIP { v.cols - 1 - action } else { CLOCKWISE + COUNTER_CLOCKWISE - action }
+}
+
+/// A move, the value of the position for the player to move, in how many plies it is won or lost, and how many positions
+/// that took.
+@derive(Copy)
+pub struct Solved {
+    action: u64
+    value: i32
+    plies: u32
+    positions: u64
+}
+
+/// The exact value of a position with a move left, or None if it takes more than `most` positions.
+pub fn Solved.of(move rules: Rules, position: Position, most: u64) -> Option<Solved> {
+    let (board, view) = View.of(rules, position)
+    // No round has a hundred drops.
+    let g = try { Edges.explore(move rules, board, 100, 0, most)?.reversed() } catch { TooMany {} => return .None }
+    let v = g.values(0)
+    let value = v.of(0)
+    if value == 0 { g.weigh(v, v, view.cols) }
+    let action = if value == 0 { g.ways[0].action } else { g.move_to(v.by) }
+    .Some(Solved { action: view.action(action), value, plies: v.plies, positions: g.facts.len() })
+}
+
+/// A move, bounds on the value of the position for the player to move, how many positions that took, and all moves, the
+/// better ones first.
+pub struct Proof {
+    action: u64
+    lower: i32
+    upper: i32
+    positions: u64
+    moves: Vec<Way>
+}
+
+/// What looking `drops` drops ahead says about a position with a move left, or None if it takes more than `most`
+/// positions. For the lower bounds everything beyond is lost for the player to move, for the upper ones it is won.
+pub fn Proof.of(move rules: Rules, position: Position, drops: u64, most: u64) -> Option<Proof> {
+    let (board, view) = View.of(rules, position)
+    let g = try { Edges.explore(move rules, board, drops, 1, most)?.reversed() } catch { TooMany {} => return .None }
+    let low = g.values(1)
+    let high = g.values(0)
+    let lower = low.of(0)
+    let upper = high.of(0)
+    g.weigh(low, high, view.cols)
+    // The quickest win, the longest defence, or the move with the best bounds.
+    let action = if lower == 1 { g.move_to(low.by) } else if upper == -1 { g.move_to(high.by) } else { g.ways[0].action }
+    // The left one of two equal drops may be the right one on the real board.
+    for way in mut g.ways { way.action = view.action(way.action) }
+    g.sort(view.cols)
+    .Some(Proof { action: view.action(action), lower, upper, positions: g.facts.len(), moves: g.ways })
+}

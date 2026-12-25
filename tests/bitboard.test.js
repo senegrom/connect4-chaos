@@ -6,7 +6,6 @@ import {
   boardToBitboard,
   chooseBitboardMove,
   isBitboardPosition,
-  possibleNonLosingMoves,
 } from '../src/bitboard.js';
 import { decodePerfectBook } from '../src/perfect-book.js';
 import { decodePerfectStrategy } from '../src/perfect-strategy.js';
@@ -90,14 +89,10 @@ test('the opening move is centre-first and the caller board is never mutated', (
   assert.equal(result.depth, 8);
 });
 
-test('non-losing move generation rejects a move that permits an immediate reply', () => {
+test('even a search of one drop leaves no immediate reply that wins', () => {
+  // Red threatens the bottom of column 3.
   const board = emptyBoard();
   board[5] = [RED, RED, RED, 0, YELLOW, YELLOW, 0];
-  const bitboard = boardToBitboard(board, YELLOW);
-  const moves = possibleNonLosingMoves(bitboard);
-  // Red threatens the bottom of column 3, so blocking there is the only move
-  // that does not hand Red an immediate win (bit column * 7 + row from bottom).
-  assert.equal(moves, 1n << 21n);
   const result = chooseBitboardMove(position(board), { maximumDepth: 1 });
   const next = board.map((row) => [...row]);
   drop(next, result.action.column, YELLOW);

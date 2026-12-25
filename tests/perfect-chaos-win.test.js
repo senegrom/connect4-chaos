@@ -6,9 +6,9 @@ import {
   ACTION_DROP, ACTION_FLIP, ACTION_ROTATE_CCW, ACTION_ROTATE_CW, RED, YELLOW, applyAction, createBoard, legalActions,
   resolveActionOutcome,
 } from '../src/engine.js';
-import { buildChaosGraph, canonicalChaosPosition, solveChaosGraph } from '../src/chaos-solver.js';
 import { decodePerfectChaosCompletePolicy } from '../src/perfect-chaos-complete.js';
 import { boardOf, numberOf, verifyWinningStrategy, walkWinningStrategy } from '../scripts/perfect-chaos-win.mjs';
+import { buildChaosGraph, canonicalChaosPosition, solveChaosGraph } from './reference/chaos-solver.js';
 
 // The whole of the first player's win on 4x4 Connect Three: 17 moves, and
 // everywhere else some move wins at once.
@@ -23,7 +23,7 @@ test('the first player wins 4x4 Connect Three, by seventeen moves', () => {
   });
 });
 
-// The page's own endgame solver, written apart from the native ones, on every
+// The JavaScript endgame solver, written apart from the native ones, on every
 // position of 4x4 Connect Three: what a move of the player to move is worth.
 function secondSolver() {
   const graph = buildChaosGraph({ board: createBoard(4, 4), currentPlayer: RED, connect: 3, chaosMode: true },

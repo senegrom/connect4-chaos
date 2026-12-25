@@ -1,0 +1,5 @@
+/// The search behind Medium, Hard, Brutal and Perfect. web/ makes it callable from the page.
+Package {
+    name: "search"
+    caps: []
+}

@@ -27,5 +27,8 @@ output/
 # CI browser smoke, into _site or another directory whose name starts with it.
 _site*/
 
+# What Blood keeps of earlier checks and builds of search/.
+.blood/
+
 # node --test TAP reports, written for scripts/require-no-skips.mjs.
 node-test.tap

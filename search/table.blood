@@ -1,0 +1,74 @@
+/// What the two bounded searches remember of positions they have searched.
+namespace search
+
+/// The table is emptied when it holds this many.
+const TABLE_LIMIT: u64 = 350_000
+const FIRST_PLACES: u64 = 4_096
+
+@derive(Copy, Eq)
+pub enum Bound {
+    Exact
+    Lower
+    Upper
+}
+
+/// A position and a number for the others it could come round to (0 in classic rounds, where none does): its score, or
+/// a bound on it, how many drops deep and how far from the root it was searched, and its best move.
+@derive(Copy)
+pub struct Entry {
+    key: Cells
+    others: u64
+    score: i32
+    depth: u8
+    ply: u8
+    bound: Bound
+    best: u8
+}
+
+const NO_ENTRY: Entry = Entry { key: NO_CELLS, others: 0, score: 0, depth: 0, ply: 0, bound: .Exact, best: 0 }
+
+/// Entries stand at the place their key hashes to, or behind it. An empty key marks a free place.
+pub struct Table {
+    entries: Vec<Entry>
+    count: u64
+}
+
+pub fn Table.new() -> Table { Table { entries: Vec.filled(FIRST_PLACES, NO_ENTRY), count: 0 } }
+
+/// The place of an entry, or the free one it would take.
+@inline(always)
+fn Table.place(t: Table, key: Cells, others: u64) -> u64 {
+    let last = t.entries.len() - 1
+    let at = key.mixed().wrapping_add(others) >> 32u64 & last
+    while !t.entries[at].key.is_empty() && !(t.entries[at].key == key && t.entries[at].others == others) {
+        at = at + 1 & last
+    }
+    at
+}
+
+@inline(always)
+pub fn Table.find(t: Table, key: Cells, others: u64) -> Option<Entry> {
+    let entry = t.entries[t.place(key, others)]
+    if entry.key.is_empty() { .None } else { .Some(entry) }
+}
+
+/// Keeps the entry, unless the position is known from a deeper search.
+pub fn Table.store(mut t: Table, entry: Entry) {
+    let at = t.place(entry.key, entry.others)
+    let is_new = t.entries[at].key.is_empty()
+    if !is_new && t.entries[at].depth > entry.depth { return }
+    if t.count >= TABLE_LIMIT {
+        t.entries = Vec.filled(t.entries.len(), NO_ENTRY)
+        t.count = 0
+        is_new = true
+    } else if is_new && 4 * (t.count + 1) > 3 * t.entries.len() {
+        t.grow()
+    }
+    if is_new { t.count += 1 }
+    t.entries[t.place(entry.key, entry.others)] = entry
+}
+
+fn Table.grow(mut t: Table) {
+    let old = std.mem.replace(mut t.entries, Vec.filled(2 * t.entries.len(), NO_ENTRY))
+    for entry in old { if !entry.key.is_empty() { t.entries[t.place(entry.key, entry.others)] = entry } }
+}

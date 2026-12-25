@@ -8,7 +8,7 @@ The generalized solver supports every connect length that fits a board. The comm
 
 ## Exact position model
 
-`src/classic-solver.js` stores a position with two mover-relative bit masks:
+`src/classic-solver.js` hands a position to `search/exact.blood`, which stores it with two mover-relative bit masks:
 
 - `current`: pieces belonging to the side to move;
 - `mask`: every occupied cell.

@@ -19,7 +19,7 @@ A polished, dependency-light browser implementation of Connect Four with configu
 - **Exact Chaos endgames** — eligible late-game Chaos positions with six or fewer empty cells are solved as complete loopy game graphs rather than ordinary depth-limited trees.
 - **Transparent telemetry** — search depth, nodes, exact proof status and the neural network's win/draw/loss estimate are shown without presenting bounded search or an estimate as solved play.
 - **Accessible interaction** — keyboard support, touch guidance, ARIA labels, live announcements, strong focus states and reduced-motion support are built in.
-- **No runtime framework** — the shipped game is plain HTML, CSS and JavaScript. The only vendored library is the ONNX runtime behind the neural opponent, loaded on demand. Development checks need Node.js, Python 3 and a C++20 compiler, which `npm run ci` and the exact-table generators use to build the native solvers.
+- **No runtime framework** — the shipped game is plain HTML, CSS and JavaScript, and its AI search is WebAssembly compiled from [Blood](search/README.md). The only vendored library is the ONNX runtime behind the neural opponent, loaded on demand. Development checks need Node.js, Python 3 and a C++20 compiler, which `npm run ci` and the exact-table generators use to build the native solvers.
 
 ## Quick start
 
@@ -76,6 +76,8 @@ Perfect uses only proved results. The proofs, formats and verification commands 
 | `npm run test:coverage` | Run tests with Node's coverage report. |
 | `npm run test:browser` | Exercise the built application in a real Chromium browser. |
 | `npm run test:strength` | Score the shipped network and its search on positions with exactly one winning move; needs the model (`NEURAL_MODEL` or `NEURAL_MODEL_DOWNLOAD=1`). |
+| `npm run search:build` | Compile the AI's search from `search/` into `src/search-wasm.js`; needs [Blood](https://blood-lang.org) 0.0.21. |
+| `npm run search:check` | Compile it and compare, as CI does before every release. |
 | `npm run strategy:verify` | Check that the committed standard 6×7 strategy is closed: a legal move for every position it can meet, and no other. |
 | `npm run strategy:prove` | Prove every outcome that strategy stores by exact search, and with them the value of the game, in about four minutes on two cores. |
 | `npm run classic:verify` | Check the native classic solver's root values on small boards, including the published 4×4–4×6 values. |
@@ -104,6 +106,7 @@ The tools a 6×7 Chaos Perfect label would build on - a W/D/L solver for a close
 | [NEURAL_MODEL_RELEASES](docs/NEURAL_MODEL_RELEASES.md) | How a trained network is verified, published to R2 and pinned by the page |
 | [neural-worker](docs/neural-worker.md) | Where neural inference runs in the browser, and how it recovers from failures |
 | [neural-benchmark](docs/neural-benchmark.md) | The Neural versus Brutal benchmark and how to run it |
+| [search](search/README.md) | The search behind Medium, Hard, Brutal and Perfect: how it is laid out, built and held to its answers |
 | [browser-testing](docs/browser-testing.md) | The browser regression suites and how to run them locally |
 | [WEBKIT_CI](docs/WEBKIT_CI.md) | The CSP guard the browser jobs run, the WebKit pin it came with, and what to do when a browser release regresses |
 | [TRAINING_REVIEW_NOTES](docs/TRAINING_REVIEW_NOTES.md) | Notes from the review rounds of the training, dataset and Modal code |
@@ -133,8 +136,9 @@ The tools a 6×7 Chaos Perfect label would build on - a W/D/L solver for a close
 ├── scripts/                           perfect-*.mjs generators and verifiers, Chaos table
 │                                      tooling (*.py), site build, browser suites, dev server,
 │                                      model publishing
-├── src/                               engine, AI worker and search, exact-play runtimes,
-│                                      neural runtime, download gate
+├── search/                            the AI's search in Blood, compiled into src/search-wasm.js
+├── src/                               engine, AI worker, exact-play runtimes, neural runtime,
+│                                      download gate
 ├── tests/                             node --test suites
 └── workers/model-cdn/                 Cloudflare Worker that serves the model from R2
 ```
@@ -149,4 +153,4 @@ GitHub Actions runs ordinary CI (Node, browser, native, security, training and n
 
 Copyright © 2026 senegrom.
 
-This project is licensed under the [GNU Affero General Public License v3.0](LICENSE).
+This project is licensed under the [GNU Affero General Public License v3.0](LICENSE). `src/search-wasm.js` contains parts of Blood's standard library, whose MIT licence stands in the file.

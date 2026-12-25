@@ -1,0 +1,60 @@
+/// Positions whose answers the JavaScript solvers in tests/reference gave.
+namespace search
+
+fn exact_answer(rows: u64, cols: u64, connect: u64, player: u64, cells: [i32], most: u64) -> Option<Solved> {
+    let (r, at) = position(rows, cols, connect, player, cells)
+    Solved.of(move r, at, most)
+}
+
+test "small boards and an endgame have the known value, plies, move and number of positions" {
+    let small = exact_answer(2, 2, 2, RED, [0i32; 4], 100)
+    assert small is .Some(s) && s.value == 1 && s.plies == 3 && s.action == 0 && s.positions == 6
+    let drawn = exact_answer(3, 3, 3, RED, [0i32; 9], 1_000)
+    assert drawn is .Some(s) && s.value == 0 && s.plies == 0 && s.action == 1 && s.positions == 628
+    let long = exact_answer(3, 4, 3, RED, [0i32; 12], 10_000)
+    assert long is .Some(s) && s.value == 1 && s.plies == 9 && s.action == 1 && s.positions == 8_125
+    let cells: [i32; 42] = [
+        1, 2, 1, 2, 1, 0, 0
+        2, 2, 2, 1, 1, 0, 0
+        2, 1, 2, 1, 2, 1, 0
+        2, 1, 1, 1, 2, 2, 0
+        1, 2, 2, 2, 1, 2, 2
+        1, 1, 2, 2, 1, 1, 1
+    ]
+    let end = exact_answer(6, 7, 4, RED, cells, 2_000)
+    assert end is .Some(s) && s.value == 1 && s.plies == 3 && s.action == 5 && s.positions == 1_198
+}
+
+test "a mirrored board has the mirrored answer, and swapped colours the same one" {
+    let cells: [i32; 16] = [0, 0, 0, 1, 0, 2, 0, 2, 1, 1, 1, 2, 2, 2, 1, 1]
+    let mirrored: [i32; 16] = [1, 0, 0, 0, 2, 0, 2, 0, 2, 1, 1, 1, 1, 1, 2, 2]
+    let swapped: [i32; 16] = [0, 0, 0, 2, 0, 1, 0, 1, 2, 2, 2, 1, 1, 1, 2, 2]
+    let first = exact_answer(4, 4, 4, YELLOW, cells, 100_000)
+    assert first is .Some(s) && s.value == 0 && s.action == 1 && s.positions == 55_469
+    let second = exact_answer(4, 4, 4, YELLOW, mirrored, 100_000)
+    assert second is .Some(s) && s.value == 0 && s.action == 2 && s.positions == 55_469
+    let third = exact_answer(4, 4, 4, RED, swapped, 100_000)
+    assert third is .Some(s) && s.value == 0 && s.action == 1 && s.positions == 55_469
+}
+
+test "the limit is the number of positions there may be" {
+    assert exact_answer(3, 3, 3, RED, [0i32; 9], 628) is .Some(_)
+    assert exact_answer(3, 3, 3, RED, [0i32; 9], 627) is .None
+    assert exact_answer(3, 3, 3, RED, [0i32; 9], 1) is .None
+}
+
+test "two drops ahead, seven of ten moves of this opening are lost" {
+    let cells: [i32; 42] = [0; 42]
+    let bottom: [i32; 7] = [2, 1, 0, 1, 1, 0, 2]
+    for col in 0..7u64 { cells[35 + col] = bottom[col] }
+    let (r, at) = position(6, 7, 4, YELLOW, cells)
+    let proof = Proof.of(move r, at, 2, 1_000)
+    assert proof is .Some(p) && p.action == 2 && p.lower == -1 && p.upper == 1 && p.positions == 135
+    let .Some(found) = proof else { return }
+    let order: [u64; 10] = [2, CLOCKWISE, COUNTER_CLOCKWISE, 3, 4, 1, 5, 0, 6, FLIP]
+    assert found.moves.len() == 10
+    for i in 0..10u64 {
+        assert found.moves[i].action == order[i] && found.moves[i].lower == -1
+        assert found.moves[i].upper == if i < 3 { 1 } else { -1 }
+    }
+}
