@@ -61,7 +61,7 @@ The outcome is `1` for a forced win, `0` for a draw, and `-1` for a forced loss 
 
 ## Exact terminal solver
 
-At the handoff, `ExactOutcomeSearch` searches directly in the three-valued domain `{-1, 0, 1}`. It uses:
+At the handoff, `search/exact.blood` searches directly in the three-valued domain `{-1, 0, 1}`. It uses:
 
 - seven-bit column bitboards;
 - immediate-win and non-losing-move pruning;
@@ -108,5 +108,4 @@ The coverage gap is closed. Remaining work would strengthen independent assuranc
 
 1. show for each stored move that it is the best one after an opponent's mistake too, by solving every reply it passes over;
 2. produce a signed release attestation for the binary strategy and manifests;
-3. move the terminal solver to WebAssembly or a more compact table if worst-case browser solve times need reducing;
-4. extend the current four-move browser smoke into full-game trajectories (the Playwright suites already run the page in WebKit as well as Chromium).
+3. extend the current four-move browser smoke into full-game trajectories (the Playwright suites already run the page in WebKit as well as Chromium).

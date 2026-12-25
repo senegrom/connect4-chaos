@@ -1,0 +1,154 @@
+/// The bounded search of classic Connect Four on the standard board of 6 by 7 cells: iterative deepening alpha-beta with
+/// a table. src/bitboard.js says how deep it looks.
+namespace search
+
+pub const STANDARD: Grid = Grid.new(6, 7, 4)
+const CENTRE: u64 = 0b111111 << 21
+/// The rank of each cell's column, and the column of each rank.
+const RANKS: [u64; 64] = Standard.ranks()
+const COLUMNS: [u64; 8] = [NO_ACTION, 6, 0, 5, 1, 4, 2, 3]
+
+/// A win is worth this less the pieces on the board, more than any judgement. The page counts from a million, but a score
+/// has twelve bits in the table.
+const WON: i32 = 2_000
+const WON_ON_PAGE: i32 = 1_000_000
+const HIGHEST: i32 = 2_047
+
+/// An entry of the table is one word. First comes a tag of 41 bits: the key less its last eight bits, which the place in
+/// the table tells, plus one, so that no entry is 0. Then what a search of some depth found: the score (12 bits), the
+/// depth (6), whether the position's score is at most this and whether it is at least this, and the best column (3).
+const AT_MOST: u64 = 0b10000
+const AT_LEAST: u64 = 0b01000
+
+struct Standard {
+    table: Vec<u64>
+    nodes: u64
+    table_hits: u64
+}
+
+fn Standard.ranks() -> [u64; 64] {
+    let ranks: [u64; 64] = [0; 64]
+    for cell in 0..49u64 { ranks[cell] = Grid.rank(cell / 7, 7) }
+    ranks
+}
+
+/// Neither player can win at once here, so what counts are the cells that would give either a line, and the middle.
+@inline(always)
+@overflow(wrap)
+fn Standard.judge(own: u64, all: u64, wins: u64, threats: u64) -> i32 {
+    let lines = (wins & ~all).popcount().to_i32() - (threats & ~all).popcount().to_i32()
+    let middle = (own & CENTRE).popcount().to_i32() - ((own ^ all) & CENTRE).popcount().to_i32()
+    24 * lines + 10 * middle
+}
+
+/// Scores are for the player to move. `wins` are the cells that give that player a line, `threats` those that give the
+/// opponent one.
+@inline(always)
+@overflow(wrap)
+fn Standard.search(mut s: Standard, own: u64, all: u64, wins: u64, threats: u64, depth: u64, low: i32, high: i32) -> i32 {
+    s.nodes += 1
+    let landing = STANDARD.landing(all)
+    if landing == 0 { return 0 }
+    if wins & landing != 0 { return WON - all.popcount().to_i32() }
+    let safe = Grid.safe(landing, threats)
+    if safe == 0 { return all.popcount().to_i32() - WON }
+    // A threat is answered before the position is judged.
+    if depth == 0 && threats & landing == 0 { return Standard.judge(own, all, wins, threats) }
+    s.expand(own, all, safe, threats, std.num.max(depth, 1), low, high)
+}
+
+/// Searches the safe drops of a position, unless the table tells enough of it.
+@overflow(wrap)
+fn Standard.expand(mut s: Standard, own: u64, all: u64, safe: u64, threats: u64, depth: u64, low: i32, high: i32) -> i32 {
+    let alpha = low
+    let beta = high
+    let word = own + all
+    let image = STANDARD.mirrored(word)
+    let key = std.num.min(word, image)
+    let at = Grid.place(key, s.table.len())
+    let tag = (key >> 8u64) + 1
+    let entry = s.table[at]
+    let preferred = NO_ACTION
+    if entry >> 23u64 == tag {
+        s.table_hits += 1
+        preferred = if image < word { 6 - (entry & 7) } else { entry & 7 }
+        if entry >> 5u64 & 63 >= depth {
+            let score = (entry.to_i64() << 41i64 >> 52i64).to_i32()
+            if entry & AT_LEAST != 0 { alpha = std.num.max(alpha, score) }
+            if entry & AT_MOST != 0 { beta = std.num.min(beta, score) }
+            if alpha >= beta { return score }
+        }
+    }
+
+    let best = s.best_drop(own, all, safe, threats, preferred, depth, alpha, beta)
+    let old = s.table[at]
+    if old >> 23u64 != tag || old >> 5u64 & 63 <= depth {
+        let at_most = if best.score < high { AT_MOST } else { 0 }
+        let at_least = if best.score > low { AT_LEAST } else { 0 }
+        let column = if image < word { 6 - best.action } else { best.action }
+        let score = best.score.to_u64() & 4_095
+        s.table[at] = tag << 23u64 | score << 11u64 | depth << 5u64 | at_most | at_least | column
+    }
+    best.score
+}
+
+/// The best of these drops. The preferred column is tried first, then those that give the player the most cells that win.
+@inline(always)
+@overflow(wrap)
+fn Standard.best_drop(mut s: Standard, own: u64, all: u64, drops: u64, threats: u64, preferred: u64, depth: u64, low: i32, high: i32) -> Choice {
+    let best = Choice { action: NO_ACTION, score: -HIGHEST }
+    let left = drops
+    if preferred != NO_ACTION {
+        let cell = drops & 0b111111u64 << preferred * 7
+        let score = -s.search(own ^ all, all | cell, threats, STANDARD.fours(own | cell), depth - 1, -high, -low)
+        best = Choice { action: preferred, score }
+        left ^= cell
+        // Often that settles it, and the others need no order.
+        if score >= high || left == 0 { return best }
+    }
+    let tries = Tries.new()
+    let others = left
+    while others != 0 {
+        let cell = others & 0 - others
+        others ^= cell
+        let lines = STANDARD.fours(own | cell)
+        tries.add(((lines & ~all).popcount() << 3u64 | RANKS[cell.trailing_zeros()]).to_i64(), lines)
+    }
+    loop {
+        let rank = tries.first()
+        let cell = drops & STANDARD.ranked[rank]
+        let score = -s.search(own ^ all, all | cell, threats, tries.lines[rank], depth - 1, -high, -std.num.max(low, best.score))
+        if score > best.score { best = Choice { action: COLUMNS[rank], score } }
+        left ^= cell
+        if score >= high || left == 0 { return best }
+        tries.next()
+    }
+}
+
+/// Looks one drop deeper at a time and reports each finished depth, until the round is decided. It is not over yet.
+pub fn Standard.run(stones: Stones, deepest: u64, table_bits: u64, report: Found -> ()) -> Found {
+    let landing = STANDARD.landing(stones.all)
+    let wins = landing & STANDARD.lines(stones.own)
+    if wins != 0 {
+        let score = WON_ON_PAGE - stones.all.popcount().to_i32()
+        let found = Found { action: STANDARD.first(wins), score, depth: 1 }
+        report(found)
+        return found
+    }
+    let threats = STANDARD.lines(stones.own ^ stones.all)
+    let safe = Grid.safe(landing, threats)
+    let drops = if safe == 0 { landing } else { safe }
+
+    assert table_bits >= 8
+    let s = Standard { table: Vec.filled(1u64 << table_bits, 0), nodes: 0, table_hits: 0 }
+    let best = Found { action: NO_ACTION, score: 0 }
+    for depth in 1..=deepest {
+        let choice = s.best_drop(stones.own, stones.all, drops, threats, best.action, depth, -HIGHEST, HIGHEST)
+        let decided = choice.score.abs() >= WON - 42
+        if decided { choice.score += if choice.score > 0 { WON_ON_PAGE - WON } else { WON - WON_ON_PAGE } }
+        best = Found { action: choice.action, score: choice.score, depth: depth.to_i32(), nodes: s.nodes, table_hits: s.table_hits }
+        report(best)
+        if decided { break }
+    }
+    best
+}

@@ -8,7 +8,7 @@ import {
 } from './ai.js';
 import { PERFECT_STRATEGY_HANDOFF, isBitboardPosition } from './bitboard.js';
 import { solveChaosProofPosition } from './chaos-proof.js';
-import { CHAOS_CELL_LIMIT, CHAOS_LOSS } from './chaos-solver.js';
+import { CHAOS_CELL_LIMIT, CHAOS_LOSS, CHAOS_STATE_LIMIT } from './chaos-solver.js';
 import { integerOption, reportProgress } from './classic-solver.js';
 import { perfectClassicRole } from './perfect-classic-policy.js';
 import { loadVerifiedPerfectClassicPolicy } from './perfect-classic-verified.js';
@@ -100,7 +100,7 @@ function chaosProofConfiguration(position, options, difficulty) {
     options.chaosProofMaximumStates,
     defaults.maximumStates,
     1,
-    2_000_000,
+    CHAOS_STATE_LIMIT,
     'Chaos proof state limit',
   );
   return { dropDepth, maximumStates };

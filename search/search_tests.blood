@@ -1,0 +1,52 @@
+/// Small positions with known answers, and what the table keeps.
+namespace search
+
+fn position(rows: u64, cols: u64, connect: u64, player: u64, cells: [i32]) -> (Rules, Position) {
+    let r = Rules.new(rows, cols, connect)
+    let board = r.read(rows, cells)
+    (r, Position { board, player })
+}
+
+test "both searches win at once, and block what would lose at once" {
+    // Red has three in the bottom row, and only one end of them is open.
+    let cells: [i32; 42] = [
+        0, 0, 0, 0, 0, 0, 0
+        0, 0, 0, 0, 0, 0, 0
+        0, 0, 0, 0, 0, 0, 0
+        0, 0, 0, 0, 0, 0, 0
+        0, 2, 0, 0, 0, 0, 0
+        2, 1, 1, 1, 0, 0, 2
+    ]
+    for player in 0..2u64 {
+        let (r, at) = position(6, 7, 4, player, cells)
+        let search = Classic.new(move r, player, 2)
+        let found = search.run(at, 0, 4) { _ => {} }
+        assert found.action == 4
+        assert (found.score == MATE) == (player == RED)
+
+        let (rules, start) = position(6, 7, 4, player, cells)
+        let chaos = Chaos.new(move rules, player, Limits { depth: 3, turns: 1, quiescence: 2, table: true }, [])
+        let best = chaos.run(start, 0, 42) { _ => {} }
+        assert best.action == 4
+        assert (best.score == MATE) == (player == RED)
+    }
+}
+
+test "the table keeps the deeper search and starts afresh when it is full" {
+    let table = Table.new()
+    let entry = Entry { key: Cells { low: 1 }, others: 0, score: 5, depth: 4, ply: 1, bound: .Exact, best: 3 }
+    table.store(entry)
+    table.store(Entry { score: 6, depth: 3, ..entry })
+    let kept = table.find(entry.key, 0)
+    assert kept is .Some(known) && known.score == 5
+    table.store(Entry { score: 7, ..entry })
+    let replaced = table.find(entry.key, 0)
+    assert replaced is .Some(known) && known.score == 7
+    assert table.find(entry.key, 1) is .None
+
+    for i in 2..350_001u64 { table.store(Entry { key: Cells { low: i }, ..entry }) }
+    assert table.count == 350_000
+    for i in 1..350_001u64 { assert table.find(Cells { low: i }, 0) is .Some(_) }
+    table.store(Entry { key: Cells { high: 1 }, ..entry })
+    assert table.count == 1 && table.find(entry.key, 0) is .None
+}

@@ -1,0 +1,187 @@
+/// Classic Connect Four on boards of up to 7 by 7 cells, whose sets of cells fit in one word: what the exact search and
+/// the bounded one of the standard board share. The rules are src/classic-geometry.js's.
+///
+/// The bits are board.blood's: column after column from the left, each from the bottom up, with an empty bit on top.
+///
+/// What a search does at every position wraps around instead of checking for overflow: no number comes near its limits,
+/// and the checks would cost a tenth of the time, in the exact search a fifth.
+namespace search
+
+/// A board size and a line length.
+pub struct Grid {
+    cols: u64
+    stride: u64
+    connect: u64
+    bottoms: u64
+    cells: u64
+    /// The cells of the columns by rank: 7 is the middle one, or the left one of two, and further out it falls.
+    ranked: [u64; 8]
+    /// The left ones of the columns that a mirror swaps, how far off the right ones are, and the column between them.
+    lefts: [u64; 3]
+    ways: [u64; 3]
+    middle: u64
+}
+
+/// The pieces of the player to move, and those of both.
+@derive(Copy)
+pub struct Stones {
+    own: u64
+    all: u64
+}
+
+pub fn Grid.new(rows: u64, cols: u64, connect: u64) -> Grid {
+    assert rows >= 1 && rows <= 7 && cols >= 1 && cols <= 7 && connect >= 1 && connect <= std.num.max(rows, cols)
+    let stride = rows + 1
+    let column = (1u64 << rows) - 1
+    let bottoms: u64 = 0
+    let ranked: [u64; 8] = [0; 8]
+    for col in 0..cols {
+        bottoms |= 1u64 << col * stride
+        ranked[Grid.rank(col, cols)] = column << col * stride
+    }
+    let whole = (1u64 << stride) - 1
+    let lefts: [u64; 3] = [0; 3]
+    let ways: [u64; 3] = [0; 3]
+    for i in 0..cols / 2 {
+        lefts[i] = whole << i * stride
+        ways[i] = (cols - 1 - 2 * i) * stride
+    }
+    let middle = if cols % 2 == 1 { whole << cols / 2 * stride } else { 0 }
+    Grid { cols, stride, connect, bottoms, cells: bottoms * column, ranked, lefts, ways, middle }
+}
+
+pub fn Grid.rank(col: u64, cols: u64) -> u64 {
+    if 2 * col + 1 < cols { 9 + 2 * col - cols } else { 6 + cols - 2 * col }
+}
+
+/// Reads a position from the page's cells: row by row from the top, 1 for Red and 2 for Yellow. `player` is 0 or 1.
+pub fn Grid.read(g: Grid, cells: [i32], player: u64) -> Stones {
+    let stones = Stones { own: 0, all: 0 }
+    for i in 0..cells.len() {
+        if cells[i] == 0 { continue }
+        let cell = 1u64 << i % g.cols * g.stride + g.stride - 2 - i / g.cols
+        stones.all |= cell
+        if cells[i].to_u64() == player + 1 { stones.own |= cell }
+    }
+    stones
+}
+
+/// The cell each open column's next piece falls into.
+@inline(always)
+@overflow(wrap)
+pub fn Grid.landing(g: Grid, all: u64) -> u64 { all + g.bottoms & g.cells }
+
+/// The cells, taken or not, that give a line to the player of these pieces: `before` pieces of the line come before the
+/// cell and the others after it.
+@overflow(wrap)
+pub fn Grid.lines(g: Grid, pieces: u64) -> u64 {
+    let found: u64 = 0
+    for step in [1u64, g.stride - 1, g.stride, g.stride + 1] {
+        for before in 0..g.connect {
+            let line = g.cells
+            for n in 1..=before { line &= pieces << n * step }
+            for n in 1..g.connect - before { line &= pieces >> n * step }
+            found |= line
+        }
+    }
+    found
+}
+
+/// The same for lines of four and cells that are not taken, made for speed: shifts by constants are the faster ones.
+@inline(always)
+pub fn Grid.fours(g: Grid, pieces: u64) -> u64 {
+    let found = match g.stride {
+        5 => Grid.fours_by(pieces, 5)
+        6 => Grid.fours_by(pieces, 6)
+        7 => Grid.fours_by(pieces, 7)
+        8 => Grid.fours_by(pieces, 8)
+        _ => Grid.fours_by(pieces, g.stride)
+    }
+    found & g.cells
+}
+
+/// If a cell makes three pieces a line, two of them are side by side next to it. The third one is behind these two, or
+/// on the other side of the cell.
+@inline(always)
+@overflow(wrap)
+fn Grid.fours_by(pieces: u64, stride: u64) -> u64 {
+    let below = pieces << 1u64
+    let found = below & (pieces & below) << 2u64
+    for step in [stride - 1, stride, stride + 1] {
+        let after = pieces >> step
+        let pair = pieces & after
+        found |= pair >> step & (pieces >> 3 * step | pieces << step) | pair << 2 * step & (after | pieces << 3 * step)
+    }
+    found
+}
+
+/// The drops that do not let the opponent win at once, given the cells that give the opponent a line: the only one that
+/// stops a threat, and none under such a cell.
+@inline(always)
+@overflow(wrap)
+pub fn Grid.safe(landing: u64, threats: u64) -> u64 {
+    let forced = landing & threats
+    if forced & forced - 1 != 0 { return 0 }
+    (if forced == 0 { landing } else { forced }) & ~(threats >> 1u64)
+}
+
+/// The columns of a word in reverse.
+@inline(always)
+@overflow(wrap)
+pub fn Grid.mirrored(g: Grid, word: u64) -> u64 {
+    let mirrored = word & g.middle
+    for i in 0..3u64 { mirrored |= (word & g.lefts[i]) << g.ways[i] | word >> g.ways[i] & g.lefts[i] }
+    mirrored
+}
+
+/// Where a position belongs in a table of this size, a power of two.
+@inline(always)
+@overflow(wrap)
+pub fn Grid.place(key: u64, size: u64) -> u64 { (key ^ key >> 23u64 ^ key >> 41u64) & size - 1 }
+
+/// The column, of the highest rank, that has one of these cells.
+pub fn Grid.first(g: Grid, cells: u64) -> u64 {
+    let rank: u64 = 7
+    while cells & g.ranked[rank] == 0 { rank -= 1 }
+    (cells & g.ranked[rank]).trailing_zeros() / g.stride
+}
+
+/// Less than every weight.
+const NO_DROP: i64 = std.i64.MIN
+
+/// The drops still to try, by the ranks of their columns: a weight that says how early, and the cells that give the
+/// player a line once that drop is made. `most` is the greatest weight.
+pub struct Tries {
+    most: i64
+    weights: [i64; 8]
+    lines: [u64; 8]
+}
+
+@inline(always)
+pub fn Tries.new() -> Tries { Tries { most: NO_DROP, weights: [NO_DROP; 8], lines: [0; 8] } }
+
+/// The last three bits of a weight are the rank.
+@inline(always)
+pub fn Tries.add(mut t: Tries, weight: i64, lines: u64) {
+    let rank = (weight & 7).to_u64()
+    t.weights[rank] = weight
+    t.lines[rank] = lines
+    t.most = Tries.greater(t.most, weight)
+}
+
+/// The rank of the drop with the greatest weight, 0 if there is none left.
+@inline(always)
+pub fn Tries.first(t: Tries) -> u64 { (t.most & 7).to_u64() }
+
+/// Goes on to the next drop.
+@inline(always)
+pub fn Tries.next(mut t: Tries) {
+    t.weights[t.first()] = NO_DROP
+    // Compared in pairs, not one after the other, they do not wait for each other.
+    let w = t.weights
+    let left = Tries.greater(w[1], Tries.greater(w[2], w[3]))
+    t.most = Tries.greater(left, Tries.greater(Tries.greater(w[4], w[5]), Tries.greater(w[6], w[7])))
+}
+
+@inline(always)
+fn Tries.greater(a: i64, b: i64) -> i64 { if a > b { a } else { b } }

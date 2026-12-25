@@ -5,11 +5,9 @@ import {
   CHAOS_DRAW,
   CHAOS_LOSS,
   CHAOS_WIN,
-  buildChaosGraph,
-  canonicalChaosPosition,
-  solveChaosGraph,
   solveChaosPosition,
 } from '../src/chaos-solver.js';
+import { buildChaosGraph, canonicalChaosPosition, solveChaosGraph } from './reference/chaos-solver.js';
 import { mirrorChaosAction } from '../src/chaos-mirror.js';
 import {
   ACTION_DROP,

@@ -1,0 +1,14 @@
+/// The calls the page's AI worker makes. A package of its own, because its linker flag suits WebAssembly alone: the page
+/// brings `progress`.
+Package {
+    name: "search.web"
+    caps: []
+    deps: [Dep { name: "search" }]
+    ffi: Ffi {
+        symbols: [
+            "search_chaos", "search_classic", "search_standard", "solve_standard", "solve_classic", "solve_chaos",
+            "prove_chaos", "progress"
+        ]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

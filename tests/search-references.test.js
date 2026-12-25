@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { chooseMove } from '../src/ai.js';
+import { evaluateBoard } from '../src/board-evaluation.js';
+import { solveChaosProofPosition } from '../src/chaos-proof.js';
+import { solveChaosPosition } from '../src/chaos-solver.js';
+import { solveClassicPosition } from '../src/classic-solver.js';
+import {
+  RED, applyAction, createBoard, immediateWinningActions, legalActions, otherPlayer, resolveActionOutcome,
+} from '../src/engine.js';
+import * as chaosProof from './reference/chaos-proof.js';
+import * as chaosSolver from './reference/chaos-solver.js';
+import * as classicSolver from './reference/classic-solver.js';
+
+// The searches in search/ against others that do the same in another way.
+function dice(seed) {
+  let state = seed;
+  return (sides) => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
+    return Math.floor(state / 2 ** 32 * sides);
+  };
+}
+
+/** A position of a random round, which still goes on: with `empty` empty cells, or with more if the round gets stuck. */
+function endgame(roll, [rows, cols, connect], chaosMode, empty) {
+  let board = createBoard(rows, cols);
+  let currentPlayer = RED;
+  for (let ply = 0; ply < 3 * rows * cols && board.flat().filter((cell) => cell === 0).length > empty; ply += 1) {
+    const quiet = legalActions(board, chaosMode).map((action) => ({ action, ...applyAction(board, action, currentPlayer) }))
+      .filter((next) => resolveActionOutcome(next.board, connect, currentPlayer, next.action.type,
+        next.action.type === 'drop' ? next : null).status === 'playing');
+    if (!quiet.length) break;
+    // Mostly drops, or the board would not fill.
+    const drops = quiet.filter(({ action }) => action.type === 'drop');
+    const from = drops.length && roll(5) ? drops : quiet;
+    board = from[roll(from.length)].board;
+    currentPlayer = otherPlayer(currentPlayer);
+  }
+  return { board, currentPlayer, connect, chaosMode };
+}
+
+function outcome(solve, position, options) {
+  try {
+    const { elapsedMs, ...result } = solve(position, options);
+    return result;
+  } catch ({ code, message }) {
+    return { code, message };
+  }
+}
+
+const KINDS = [[4, 4, 3], [4, 5, 4], [5, 4, 3], [5, 5, 4], [6, 6, 5], [6, 7, 4], [7, 6, 4]];
+
+// The exact solvers: the same answers as from the JavaScript ones whose place
+// they took, and the same errors at a limit.
+test('exact Chaos endgames come out as from the JavaScript solver', () => {
+  const roll = dice(5);
+  for (let i = 0; i < 42; i += 1) {
+    const position = endgame(roll, KINDS[i % KINDS.length], true, 2 + roll(4));
+    const options = { maximumStates: 1 + roll(3_000) };
+    assert.deepEqual(outcome(solveChaosPosition, position, options),
+      outcome(chaosSolver.solveChaosPosition, position, options), JSON.stringify({ position, options }));
+  }
+});
+
+test('bounded Chaos proofs come out as from the JavaScript solver', () => {
+  const roll = dice(6);
+  for (let i = 0; i < 42; i += 1) {
+    const position = endgame(roll, KINDS[i % KINDS.length], true, 3 + roll(30));
+    const options = { dropDepth: 1 + roll(3), maximumStates: 200 + roll(3_000) };
+    assert.deepEqual(outcome(solveChaosProofPosition, position, options),
+      outcome(chaosProof.solveChaosProofPosition, position, options), JSON.stringify({ position, options }));
+  }
+});
+
+// How many positions the classic one looks at, and which of several equal
+// moves it plays, depends on its order: tests/search-numbers.test.js has those.
+test('exact classic positions have the value the JavaScript solver finds', () => {
+  const roll = dice(7);
+  for (let i = 0; i < 42; i += 1) {
+    const position = endgame(roll, KINDS[i % KINDS.length], false, 4 + roll(12));
+    const { value, score } = solveClassicPosition(position);
+    const reference = classicSolver.solveClassicPosition(position);
+    assert.deepEqual({ value, score }, { value: reference.value, score: reference.score }, JSON.stringify(position));
+  }
+});
+
+test('a limit above 32 bits keeps its upper half', () => {
+  const position = { board: createBoard(4, 4), currentPlayer: RED, connect: 4, chaosMode: false };
+  const { nodes } = solveClassicPosition(position, { maximumNodes: 2 ** 32 + 10 });
+  assert.ok(nodes > 10, `${nodes} positions`);
+});
+
+test('a long exact search reports every 65,536 positions', () => {
+  const reports = [];
+  solveClassicPosition({ board: createBoard(5, 6), currentPlayer: RED, connect: 4, chaosMode: false },
+    { onIteration: ({ nodes }) => reports.push(nodes) });
+  reports.pop();
+  assert.ok(reports.length > 3, `${reports.length} reports`);
+  assert.deepEqual(reports, reports.map((_nodes, index) => index * 65_536));
+});
+
+const MATE_SCORE = 10_000_000;
+
+/** What a position is worth to the AI by plain minimax over the page's evaluation: every move, and nothing clever. */
+function plainMinimax({ board, currentPlayer, connect, chaosMode }, aiPlayer, depth, ply = 0) {
+  const won = (winner) => (winner === aiPlayer ? MATE_SCORE - ply : ply - MATE_SCORE);
+  if (depth === 0) {
+    if (immediateWinningActions(board, currentPlayer, connect, chaosMode).length > 0) return won(currentPlayer);
+    return evaluateBoard(board, connect, aiPlayer);
+  }
+  const scores = legalActions(board, chaosMode).map((action) => {
+    const next = applyAction(board, action, currentPlayer);
+    const { status, winner } = resolveActionOutcome(next.board, connect, currentPlayer, action.type,
+      action.type === 'drop' ? next : null);
+    if (status !== 'playing') return status === 'won' ? won(winner) : 0;
+    return plainMinimax({ board: next.board, currentPlayer: otherPlayer(currentPlayer), connect, chaosMode },
+      aiPlayer, depth - 1, ply + 1);
+  });
+  return currentPlayer === aiPlayer ? Math.max(...scores) : Math.min(...scores);
+}
+
+for (const chaosMode of [true, false]) {
+  test(`shallow ${chaosMode ? 'Chaos' : 'classic'} searches come out as plain minimax over the page's evaluation`, () => {
+    const roll = dice(9);
+    const kinds = [[7, 6, 4], [5, 5, 4], [8, 8, 4], [9, 10, 5], [5, 9, 3], ...(chaosMode ? [[6, 7, 4]] : [])];
+    for (let i = 0; i < 60; i += 1) {
+      const kind = kinds[i % kinds.length];
+      const position = endgame(roll, kind, chaosMode, roll(kind[0] * kind[1] - 3));
+      const aiPlayer = roll(4) ? position.currentPlayer : otherPlayer(position.currentPlayer);
+      const scores = [];
+      chooseMove(position, {
+        difficulty: 'brutal', aiPlayer, maximumDepth: 2, quiescenceDepth: 0, chaosTransformBudget: 0,
+        chaosExactEmptyThreshold: 0, onIteration: ({ score }) => scores.push(score),
+      });
+      // A won or lost round ends the search; one that looks best after a turn is looked at once more.
+      scores.slice(0, 2).forEach((score, index) => {
+        assert.equal(score, plainMinimax(position, aiPlayer, index + 1), JSON.stringify({ position, aiPlayer, depth: index + 1 }));
+      });
+      assert.ok(scores.length > 0);
+    }
+  });
+}
+
+test('three and four drops that win at once weigh as much as on the page', () => {
+  for (const [board, currentPlayer, connect] of [
+    ['0000000/0000000/0010001/0120002/1220001/2120222/1210111', 2, 4],
+    ['000000000/000000000/000000000/000100002/012210021', 1, 3],
+  ]) {
+    const position = {
+      board: board.split('/').map((row) => Array.from(row, Number)), currentPlayer, connect, chaosMode: false,
+    };
+    for (const aiPlayer of [1, 2]) {
+      const scores = [];
+      chooseMove(position, {
+        difficulty: 'brutal', aiPlayer, maximumDepth: 1, quiescenceDepth: 0, onIteration: ({ score }) => scores.push(score),
+      });
+      assert.deepEqual(scores, [plainMinimax(position, aiPlayer, 1)]);
+      assert.ok(Math.abs(scores[0]) > 40_000, `${scores[0]}`);
+    }
+  }
+});

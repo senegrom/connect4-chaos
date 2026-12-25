@@ -5,7 +5,7 @@ The committed Perfect Chaos work solves two ends of the standard 6×7 game:
 - a certified non-losing policy through 16 placed pieces; and
 - complete ranked-retrograde endgames from 36 placed pieces.
 
-No opponent plays the first of these ([why](PERFECT_CHAOS.md#why-brutal-does-not-play-it)), so ordinary minimax has to cover everything before the endgames. `src/chaos-proof.js` adds a sound proof layer there without presenting a fixed-depth heuristic as perfect play.
+No opponent plays the first of these ([why](PERFECT_CHAOS.md#why-brutal-does-not-play-it)), so ordinary minimax has to cover everything before the endgames. `src/chaos-proof.js`, which has its graph built and solved in `search/graph.blood`, adds a sound proof layer there without presenting a fixed-depth heuristic as perfect play.
 
 ## Proof graph
 

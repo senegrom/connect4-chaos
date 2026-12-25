@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  buildChaosProofGraph,
-  solveChaosProofPosition,
-} from '../src/chaos-proof.js';
+import { solveChaosProofPosition } from '../src/chaos-proof.js';
+import { buildChaosProofGraph } from './reference/chaos-proof.js';
 import {
   CHAOS_DRAW,
   CHAOS_LOSS,
@@ -237,8 +235,8 @@ test('bounded proof limits fail closed', () => {
   };
   // The state limit is the size the graph may reach: a limit of exactly its
   // size builds it, and one state fewer fails.
-  const size = buildChaosProofGraph(position, { dropDepth: 3, maximumStates: 1_000 }).nodes.length;
-  assert.equal(buildChaosProofGraph(position, { dropDepth: 3, maximumStates: size }).nodes.length, size);
+  const size = solveChaosProofPosition(position, { dropDepth: 3, maximumStates: 1_000 }).nodes;
+  assert.equal(solveChaosProofPosition(position, { dropDepth: 3, maximumStates: size }).nodes, size);
   assert.throws(
     () => solveChaosProofPosition(position, { dropDepth: 3, maximumStates: size - 1 }),
     (error) => error?.code === 'CHAOS_PROOF_GRAPH_LIMIT',
@@ -268,24 +266,18 @@ test('bounded proof limits fail closed', () => {
     () => solveChaosProofPosition(position, { dropDepth: 16, maximumStates: 1 }),
     (error) => error?.code === 'CHAOS_PROOF_GRAPH_LIMIT',
   );
-  assert.ok(buildChaosProofGraph(position, { dropDepth: 1, maximumStates: 2_000_000 }).nodes.length > 1);
+  assert.ok(solveChaosProofPosition(position, { dropDepth: 1, maximumStates: 2_000_000 }).nodes > 1);
 });
 
-// The graph is what the two solves and the result read, a bound is an action
-// with its two values, and the limit error names its code. The result's
-// telemetry went in #109, and what fed it stayed behind with no reader but a
-// test: counts of frontier edges and states on the graph, a frontier flag on
-// every bound, and the drop depth and the state count on the error.
-test('the proof graph, its action bounds and its limit error carry no leftover telemetry', () => {
+// A bound is an action with its two values, and the limit error names its code.
+test('the action bounds and the limit error of a proof carry nothing nobody reads', () => {
   const position = { board: createBoard(2, 3), currentPlayer: RED, connect: 2, chaosMode: true };
   const options = { dropDepth: 2, maximumStates: 1_000 };
   const fields = (value) => Object.keys(value).sort();
-  assert.deepEqual(fields(buildChaosProofGraph(position, options)),
-    ['dropDepth', 'nodes', 'root', 'rootColumns', 'rootMirrored']);
   const { actionBounds } = solveChaosProofPosition(position, options);
   assert.equal(actionBounds.length, legalActions(position.board, true).length);
   for (const bound of actionBounds) assert.deepEqual(fields(bound), ['action', 'lower', 'upper']);
-  assert.throws(() => buildChaosProofGraph(position, { ...options, maximumStates: 2 }), (error) => {
+  assert.throws(() => solveChaosProofPosition(position, { ...options, maximumStates: 2 }), (error) => {
     assert.deepEqual(fields(error), ['code']);
     return true;
   });

@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-import { buildChaosGraph, canonicalChaosPosition, solveChaosGraph } from '../src/chaos-solver.js';
 import { ACTION_DROP, RED, YELLOW, applyAction, createBoard, resolveActionOutcome } from '../src/engine.js';
 import { decodePerfectChaosCompletePolicy } from '../src/perfect-chaos-complete.js';
+import { buildChaosGraph, canonicalChaosPosition, solveChaosGraph } from './reference/chaos-solver.js';
 
 // Replaying a certificate proves what its moves force, not that each is the best
 // one after an opponent's mistake: that rests on the native solver's values. The
-// page's own endgame solver was written apart from it, and solves every
-// position a round on 4x4 can reach.
+// JavaScript endgame solver was written apart from it, and solves every position
+// a round on 4x4 can reach.
 for (const connect of [3, 4]) test(`a second solver finds the 4x4 connect ${connect} certificates right in every value and move`, async () => {
   const graph = buildChaosGraph({ board: createBoard(4, 4), currentPlayer: RED, connect, chaosMode: true },
     { maximumStates: 700_000 });

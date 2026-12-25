@@ -327,6 +327,19 @@ test('Pages requires the neural strength benchmark, run on the real network', ()
   assert.doesNotMatch(gate, /\|\| true/);
 });
 
+test('Pages requires the search to be what its source compiles to', () => {
+  assert.ok(needs(ci, 'pages')?.includes('search'), 'a module that differs from its source must not deploy');
+  const gate = job(ci, 'search');
+  for (const command of ['blood check', 'blood lint', 'blood test', 'node scripts/build-search.mjs --check']) {
+    assert.ok(gate.includes(command), command);
+  }
+  // The compiler is one release, and no other file than the one it was checked with.
+  assert.match(gate, /releases\/download\/v0\.0\.21\//);
+  assert.match(gate, /d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c .*\| sha256sum --check$/m);
+  assert.doesNotMatch(gate, /^[ -]*(if|continue-on-error):/m);
+  assert.doesNotMatch(gate, /\|\| true/);
+});
+
 test('Pages requires the same-commit Darwin native builds, unconditionally', () => {
   assert.ok(needs(ci, 'pages')?.includes('native-portability'));
   assert.doesNotMatch(job(ci, 'pages'), /always\(|!cancelled\(|continue-on-error:/);

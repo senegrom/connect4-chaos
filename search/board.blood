@@ -1,0 +1,399 @@
+/// The board as bit sets, and everything the searches ask of it: drops, flips, rotations, lines and the static
+/// evaluation. The rules are src/engine.js's and the evaluation is src/board-evaluation.js's, to the last point.
+///
+/// One bit is one cell: column after column from the left, each column from the bottom up, with an empty bit on top
+/// of it. That bit keeps a line from running on into the next column.
+namespace search
+
+/// Boards go up to 10 by 10 cells.
+pub const MAX_SIDE: u64 = 10
+
+pub const RED: u64 = 0
+pub const YELLOW: u64 = 1
+
+/// Moves are numbers: 0 to 9 drop into that column, the next three turn the board.
+pub const FLIP: u64 = 10
+pub const CLOCKWISE: u64 = 11
+pub const COUNTER_CLOCKWISE: u64 = 12
+pub const NO_ACTION: u64 = 13
+
+/// How a move leaves the round.
+@derive(Copy, Eq)
+pub enum Outcome {
+    Playing
+    Draw
+    RedWon
+    YellowWon
+}
+
+@inline(always)
+pub fn won_by(player: u64) -> Outcome { if player == RED { .RedWon } else { .YellowWon } }
+
+/// The pieces of Red and of Yellow. `turned` says that rows and columns have traded places; a square board looks the
+/// same either way and never says so.
+@derive(Copy, Eq)
+pub struct Board {
+    pieces: [Cells; 2]
+    turned: bool
+}
+
+@inline(always)
+pub fn Board.occupied(b: Board) -> Cells { b.pieces[RED].or(b.pieces[YELLOW]) }
+
+@inline(always)
+pub fn Board.with(b: Board, cell: Cells, player: u64) -> Board {
+    let next = b
+    next.pieces[player] = next.pieces[player].or(cell)
+    next
+}
+
+/// A board and the player to move.
+@derive(Copy)
+pub struct Position {
+    board: Board
+    player: u64
+}
+
+/// One way round of the board.
+pub struct Shape {
+    rows: u64
+    cols: u64
+    stride: u64
+    /// Where the last column starts.
+    last_column: u64
+    /// The four directions of a line, as distances between neighbouring bits.
+    directions: [u64; 4]
+    /// The cells of each column.
+    columns: [Cells; 10]
+    bottoms: Cells
+    cells: Cells
+    /// Every run of `connect` cells: the ones within the low word, within the high one, and across.
+    low_windows: Vec<u64>
+    high_windows: Vec<u64>
+    windows: Vec<Cells>
+    /// What a piece in each column is worth.
+    centre: [i32; 10]
+    /// The columns of the other shape that the rows in a column's pieces turn into, clockwise and counter-clockwise.
+    turned: [Vec<Cells>; 2]
+}
+
+/// A board size and line length, and the tables made for them.
+pub struct Rules {
+    connect: u64
+    shapes: [Shape; 2]
+    square: bool
+    /// A column's pieces of one player upside down, by these pieces below the bit on top of the column.
+    flipped: Vec<u64>
+    /// What a window is worth, by its pieces of the AI's, of the opponent's and its playable cells: see `scored`.
+    window_scores: Vec<i32>
+}
+
+/// JavaScript's Math.round.
+fn round(value: f64) -> i32 { (value + 0.5).floor().to_i32() }
+
+const WEIGHTS: [i32; 7] = [0, 4, 24, 180, 1_200, 8_000, 50_000]
+
+/// The place of a window in the table of scores. One with pieces of both, or of nobody, is worth nothing.
+@inline(always)
+fn scored(own: u64, other: u64, playable: u64) -> u64 { own << 8u64 | other << 4u64 | playable }
+
+fn window_scores(connect: u64) -> Vec<i32> {
+    let scores = Vec.filled(4_096, 0i32)
+    for pieces in 1..=connect {
+        let weight = WEIGHTS[std.num.min(pieces, 6)]
+        let empty = connect - pieces
+        for playable in 0..=empty {
+            let score = if empty == 1 {
+                weight * if playable == 1 { 8 } else { 2 }
+            } else if empty == 2 {
+                round(weight.to_f64() * (1.0 + playable.to_f64() * 0.8))
+            } else if playable > 0 {
+                round(weight.to_f64() * (1.0 + playable.to_f64() * 0.18))
+            } else {
+                weight
+            }
+            scores[scored(pieces, 0, playable)] = score
+            scores[scored(0, pieces, playable)] = -round(score.to_f64() * 1.14)
+        }
+    }
+    scores
+}
+
+fn Shape.new(rows: u64, cols: u64, connect: u64) -> Shape {
+    let stride = rows + 1
+    let columns: [Cells; 10] = [NO_CELLS; 10]
+    let centre: [i32; 10] = [0; 10]
+    let bottoms = NO_CELLS
+    let cells = NO_CELLS
+    for col in 0..cols {
+        columns[col] = Cells.laid((1u64 << rows) - 1, col * stride)
+        bottoms = bottoms.or(Cells.at(col * stride))
+        cells = cells.or(columns[col])
+        let distance = (col.to_f64() - (cols.to_f64() - 1.0) / 2.0).abs()
+        centre[col] = std.num.max(round(cols.to_f64() / 2.0 - distance + 1.0), 1) * 3
+    }
+
+    let windows: Vec<Cells> = []
+    let last = connect - 1
+    for row in 0..rows {
+        for col in 0..cols {
+            let here = col * stride + row
+            if col + last < cols { windows.push(run(here, stride, connect)) }
+            if row + last < rows { windows.push(run(here, 1, connect)) }
+            if row + last < rows && col + last < cols { windows.push(run(here, stride + 1, connect)) }
+            if row >= last && col + last < cols { windows.push(run(here, stride - 1, connect)) }
+        }
+    }
+
+    // Clockwise, the bottom row becomes the first column, counter-clockwise the last.
+    let turned: [Vec<Cells>; 2] = [[], []]
+    for back in 0..2u64 {
+        for pattern in 0..1u64 << rows {
+            let reached = NO_CELLS
+            for row in 0..rows {
+                let column = if back == 0 { row } else { rows - 1 - row }
+                if pattern >> row & 1 == 1 { reached = reached.or(run(column * (cols + 1), 1, cols)) }
+            }
+            turned[back].push(reached)
+        }
+    }
+
+    Shape {
+        rows, cols, stride, last_column: (cols - 1) * stride, directions: [1, stride - 1, stride, stride + 1], columns
+        bottoms, cells, low_windows: [w.low for w in windows if w.high == 0]
+        high_windows: [w.high for w in windows if w.low == 0], windows: [w for w in windows if w.low != 0 && w.high != 0]
+        centre, turned
+    }
+}
+
+/// `length` cells from this one on, a step apart.
+fn run(first: u64, step: u64, length: u64) -> Cells {
+    let cells = NO_CELLS
+    for i in 0..length { cells = cells.or(Cells.at(first + i * step)) }
+    cells
+}
+
+pub fn Rules.new(rows: u64, cols: u64, connect: u64) -> Rules {
+    assert rows >= 1 && rows <= MAX_SIDE && cols >= 1 && cols <= MAX_SIDE
+    assert connect >= 1 && connect <= std.num.max(rows, cols)
+    Rules {
+        connect
+        shapes: [Shape.new(rows, cols, connect), Shape.new(cols, rows, connect)]
+        square: rows == cols
+        flipped: [upside_down(column) for column in 0..2_048u64]
+        window_scores: window_scores(connect)
+    }
+}
+
+/// Pieces below the topmost bit, in reverse.
+fn upside_down(column: u64) -> u64 {
+    if column < 2 { return 0 }
+    let height = 63 - column.leading_zeros()
+    (column ^ 1u64 << height).reverse_bits() >> (64 - height)
+}
+
+@inline(always)
+pub fn Rules.shape(r: Rules, board: Board) -> view Shape { r.shapes[if board.turned { 1u64 } else { 0 }] }
+
+/// Reads a board of this size, or of its other shape, from the page's cells: row by row from the top, 1 for Red and 2
+/// for Yellow.
+pub fn Rules.read(r: Rules, rows: u64, cells: [i32]) -> Board {
+    let board = Board { pieces: [NO_CELLS; 2], turned: !r.square && rows != r.shapes[0].rows }
+    let s = r.shape(board)
+    for i in 0..cells.len() {
+        let cell = Cells.at(i % s.cols * s.stride + s.rows - 1 - i / s.cols)
+        if cells[i] == 1 { board.pieces[RED] = board.pieces[RED].or(cell) }
+        if cells[i] == 2 { board.pieces[YELLOW] = board.pieces[YELLOW].or(cell) }
+    }
+    board
+}
+
+/// The bit above each column's top piece, on or over the board.
+@inline(always)
+fn Rules.tops(r: Rules, board: Board) -> Cells { board.occupied().plus(r.shape(board).bottoms) }
+
+/// The position in one set that no other position has and that is never empty: Yellow's pieces and the bit above each
+/// column, and beyond the board whose turn it is and which way round the board lies.
+@inline(always)
+pub fn Rules.key(r: Rules, position: Position) -> Cells {
+    let key = r.tops(position.board).or(position.board.pieces[YELLOW])
+    let turned: u64 = if position.board.turned { 1 } else { 0 }
+    Cells { low: key.low, high: key.high | position.player << 62u64 | turned << 63u64 }
+}
+
+/// The key of the mirror image of a board, the same player to move.
+pub fn Rules.mirrored(r: Rules, board: Board, key: Cells) -> Cells {
+    let s = r.shape(board)
+    let mirrored = Cells { high: key.high >> 62u64 << 62u64 }
+    let column = (1u64 << s.stride) - 1
+    let from: u64 = 0
+    let to = s.last_column
+    for _ in 0..s.cols {
+        mirrored = mirrored.or(Cells.laid(key.from(from) & column, to))
+        from += s.stride
+        to = to.wrapping_sub(s.stride)
+    }
+    mirrored
+}
+
+/// The column of a single cell.
+pub fn Rules.column_of(r: Rules, board: Board, cell: Cells) -> u64 {
+    let index = if cell.high != 0 { 64 + cell.high.trailing_zeros() } else { cell.low.trailing_zeros() }
+    index / r.shape(board).stride
+}
+
+/// The cell each open column's next piece falls into.
+@inline(always)
+pub fn Rules.landing(r: Rules, board: Board) -> Cells { r.tops(board).and(r.shape(board).cells) }
+
+@inline(always)
+pub fn Rules.is_full(r: Rules, board: Board) -> bool { board.occupied() == r.shape(board).cells }
+
+/// The board after a flip or a quarter turn, its pieces fallen.
+pub fn Rules.turn(r: Rules, board: Board, action: u64) -> Board {
+    if action == FLIP { r.flip(board) } else { r.rotate(board, action) }
+}
+
+fn Rules.flip(r: Rules, board: Board) -> Board {
+    let s = r.shape(board)
+    let tops = r.tops(board)
+    let column = (1u64 << s.stride) - 1
+    let next = Board { pieces: [NO_CELLS; 2], turned: board.turned }
+    for player in 0..2u64 {
+        let pieces = board.pieces[player].or(tops)
+        let at: u64 = 0
+        for _ in 0..s.cols {
+            next.pieces[player] = next.pieces[player].or(Cells.laid(r.flipped[pieces.from(at) & column], at))
+            at += s.stride
+        }
+    }
+    next
+}
+
+/// Rows become columns.
+fn Rules.rotate(r: Rules, board: Board, action: u64) -> Board {
+    let s = r.shape(board)
+    let back: u64 = if action == CLOCKWISE { 0 } else { 1 }
+    let next = Board { pieces: [NO_CELLS; 2], turned: board.turned != !r.square }
+    // The next piece of each row falls onto the bit above its new column. Clockwise the right end of a row lands first.
+    let tops = r.shape(next).bottoms
+    let column = (1u64 << s.rows) - 1
+    let at = if back == 0 { s.last_column } else { 0 }
+    for _ in 0..s.cols {
+        let red = tops.and(s.turned[back][board.pieces[RED].from(at) & column])
+        let yellow = tops.and(s.turned[back][board.pieces[YELLOW].from(at) & column])
+        next = Board { pieces: [next.pieces[RED].or(red), next.pieces[YELLOW].or(yellow)], turned: next.turned }
+        // A bit added to itself moves one up.
+        tops = tops.plus(red.or(yellow))
+        at = if back == 0 { at.wrapping_sub(s.stride) } else { at + s.stride }
+    }
+    next
+}
+
+/// Whether this player has a line.
+@inline(always)
+pub fn Rules.has_line(r: Rules, board: Board, player: u64) -> bool {
+    let pieces = board.pieces[player]
+    for step in r.shape(board).directions {
+        let pairs = pieces.and(pieces.down(step))
+        if r.connect == 4 {
+            if !pairs.and(pairs.down(step + step)).is_empty() { return true }
+        } else {
+            let line = if r.connect == 1 { pieces } else { pairs }
+            for _ in 2..r.connect { line = line.and(line.down(step)) }
+            if !line.is_empty() { return true }
+        }
+    }
+    false
+}
+
+/// How a turn of the board by `mover` leaves the round: a line for both loses it. A turn keeps the pieces, so it never
+/// fills the board.
+@inline(always)
+pub fn Rules.turn_outcome(r: Rules, board: Board, mover: u64) -> Outcome {
+    match (r.has_line(board, RED), r.has_line(board, YELLOW)) {
+        (false, false) => .Playing
+        (true, false) => .RedWon
+        (false, true) => .YellowWon
+        (true, true) => won_by(1 - mover)
+    }
+}
+
+/// For each player, whether a turn of the board gives a line to them alone.
+pub fn Rules.turn_winners(r: Rules, board: Board) -> [bool; 2] {
+    let winners = [false, false]
+    for action in FLIP..NO_ACTION {
+        let next = r.turn(board, action)
+        let red = r.has_line(next, RED)
+        if red != r.has_line(next, YELLOW) { winners[if red { RED } else { YELLOW }] = true }
+    }
+    winners
+}
+
+/// The cells where a drop wins on the spot.
+@overflow(wrap)
+pub fn Rules.winning_landings(r: Rules, board: Board, player: u64) -> Cells {
+    let landing = r.landing(board)
+
+    let pieces = board.pieces[player]
+    let wins = NO_CELLS
+    if r.connect == 4 {
+        for step in r.shape(board).directions {
+            let one = pieces.up(step).and(landing)
+            let two = pieces.up(2 * step).and(one)
+            let next = pieces.down(step).and(landing)
+            let after = pieces.down(2 * step).and(next)
+            wins = wins.or(pieces.up(3 * step).and(two)).or(two.and(next)).or(one.and(after)).or(pieces.down(3 * step).and(after))
+        }
+        return wins
+    }
+    // behind[n]: the landing cells with their pieces on the n cells before; ahead likewise.
+    let behind: [Cells; 10] = [landing; 10]
+    let ahead: [Cells; 10] = [landing; 10]
+    for step in r.shape(board).directions {
+        let back = pieces
+        let forth = pieces
+        for n in 1..r.connect {
+            back = back.up(step)
+            forth = forth.down(step)
+            behind[n] = behind[n - 1].and(back)
+            ahead[n] = ahead[n - 1].and(forth)
+        }
+        for n in 0..r.connect { wins = wins.or(behind[n].and(ahead[r.connect - 1 - n])) }
+    }
+    wins
+}
+
+/// Piece placement and open windows (evaluateShape).
+pub fn Rules.shape_score(r: Rules, board: Board, ai: u64) -> i32 {
+    let s = r.shape(board)
+    let own = board.pieces[ai]
+    let other = board.pieces[1 - ai]
+    let landing = r.landing(board)
+    let score: i32 = 0
+    for col in 0..s.cols {
+        score += (own.and(s.columns[col]).count().to_i32() - other.and(s.columns[col]).count().to_i32()) * s.centre[col]
+    }
+    for window in s.windows {
+        score += r.window_scores[scored(own.and(window).count(), other.and(window).count(), landing.and(window).count())]
+    }
+    score + r.open(s.low_windows, own.low, other.low, landing.low) + r.open(s.high_windows, own.high, other.high, landing.high)
+}
+
+/// What the windows within one word are worth.
+@inline(always)
+fn Rules.open(r: Rules, windows: Vec<u64>, own: u64, other: u64, landing: u64) -> i32 {
+    let score: i32 = 0
+    for window in windows {
+        score += r.window_scores[scored((own & window).popcount(), (other & window).popcount(), (landing & window).popcount())]
+    }
+    score
+}
+
+/// The static evaluation, for given numbers of drops that win at once (evaluateWithThreatCounts).
+pub fn Rules.score(r: Rules, board: Board, ai: u64, own: i32, other: i32) -> i32 {
+    let score = r.shape_score(board, ai) + own * 5_500 - other * 6_200
+    if own >= 2 { score += 22_000 + (own - 2) * 4_000 }
+    if other >= 2 { score -= 25_000 + (other - 2) * 4_500 }
+    score
+}

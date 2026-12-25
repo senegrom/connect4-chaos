@@ -1,6 +1,7 @@
 // The static board evaluation: piece placement, open windows and immediate
-// threats. It lives apart from the search in ai.js so that the page, which
-// shows it beside the board, loads no search code until a move needs one.
+// threats. The search has the same one, to the point, in search/board.blood;
+// this one is for the page, which shows it beside the board and loads no
+// search until a move needs one.
 import {
   EMPTY,
   YELLOW,
@@ -47,7 +48,7 @@ function windowScore(board, coordinates, connect, aiPlayer, dropRows) {
   return -Math.round(score * 1.14);
 }
 
-export function evaluateShape(board, connect, aiPlayer) {
+function evaluateShape(board, connect, aiPlayer) {
   const { rows, cols } = boardDimensions(board);
   let score = 0;
 

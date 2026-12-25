@@ -1,0 +1,155 @@
+/// The exact search of classic rounds: it looks for no score, only for won, drawn or lost. src/bitboard.js asks for it on
+/// the standard board and src/classic-solver.js on the others, where it differs in little.
+namespace search
+
+/// The search went past the most positions it may look at.
+@derive(Copy)
+pub struct LimitPassed {}
+
+const REPORT_EVERY: u64 = 65_536
+
+/// An entry of the table is the position's key, then the most and the least the player to move can get, as 0 to 2.
+const NOTHING_KNOWN: u64 = 0b1000
+
+pub struct Exact {
+    grid: Grid
+    limit: u64
+    /// On the standard board it weighs drops in another way, does not learn, and does not count a full board.
+    standard: bool
+    /// By side and cell, how early a drop there is tried: eight for a point, and the rank of its column.
+    weights: [[i64; 64]; 2]
+    table: Vec<u64>
+    nodes: u64
+    table_hits: u64
+}
+
+pub fn Exact.new(move grid: Grid, limit: u64, standard: bool) -> Exact {
+    let weights: [i64; 64] = [0; 64]
+    for col in 0..grid.cols {
+        let points = 8 * grid.cols.to_i64() - 4 * (2 * col.to_i64() - (grid.cols.to_i64() - 1)).abs()
+        for row in 0..grid.stride - 1 { weights[col * grid.stride + row] = 8 * points + Grid.rank(col, grid.cols).to_i64() }
+    }
+    Exact { grid, limit, standard, weights: [weights; 2], table: [], nodes: 0, table_hits: 0 }
+}
+
+/// Passing the limit ends the whole search, before that position is reported.
+@inline(always)
+fn Exact.visit(mut s: Exact, report: Exact -> ()) fails { LimitPassed } {
+    s.nodes += 1
+    if s.nodes > s.limit { fail LimitPassed {} }
+    if s.nodes % REPORT_EVERY == 0 { report(s) }
+}
+
+/// The more cells give the player a line, the earlier a drop is tried. On the standard board all open ones count, on the
+/// others those that the next drop can reach.
+@inline(always)
+@overflow(wrap)
+fn Exact.tries(s: Exact, own: u64, all: u64, safe: u64) -> Tries {
+    let tries = Tries.new()
+    let left = safe
+    while left != 0 {
+        let cell = left & 0 - left
+        left ^= cell
+        let lines = if s.grid.connect == 4 { s.grid.fours(own | cell) } else { s.grid.lines(own | cell) }
+        let open = if s.standard { ~all } else { s.grid.landing(all | cell) }
+        tries.add(s.weights[all.popcount() & 1][cell.trailing_zeros()] + 1_024 * (lines & open).popcount().to_i64(), lines)
+    }
+    tries
+}
+
+/// Whether the player to move gets more than `least`, as a bound on the outcome that lies on the same side of it.
+/// `threats` are the cells that give the opponent a line. The player cannot win at once, as the opponent's drop was a
+/// safe one.
+@inline(always)
+fn Exact.search(mut s: Exact, own: u64, all: u64, threats: u64, least: i32, report: Exact -> ()) -> i32 fails { LimitPassed } {
+    s.visit(report)?
+    let landing = s.grid.landing(all)
+    if landing == 0 { return 0 }
+    let safe = Grid.safe(landing, threats)
+    if safe == 0 { return -1 }
+    // After a safe drop into the last cell but one, the last one wins nothing either.
+    if (s.grid.cells ^ all).popcount() <= 2 { return 0 }
+    s.expand(own, all, safe, least, report)?
+}
+
+/// Searches the safe drops of a position, unless the table tells enough of it.
+@overflow(wrap)
+fn Exact.expand(mut s: Exact, own: u64, all: u64, safe: u64, least: i32, report: Exact -> ()) -> i32 fails { LimitPassed } {
+    let word = own + all
+    let key = std.num.min(word, s.grid.mirrored(word))
+    let at = Grid.place(key, s.table.len())
+    let entry = s.table[at]
+    if entry >> 4u64 == key {
+        s.table_hits += 1
+        let most = (entry >> 2u64 & 3).to_i32() - 1
+        let sure = (entry & 3).to_i32() - 1
+        if sure > least { return sure }
+        if most <= least { return most }
+    }
+
+    let tries = s.tries(own, all, safe)
+    let tried: u64 = 0
+    while tried != safe {
+        let rank = tries.first()
+        let cell = safe & s.grid.ranked[rank]
+        let score = -s.search(own ^ all, all | cell, tries.lines[rank], -1 - least, report)?
+        if score > least {
+            if !s.standard { s.learn(all.popcount() & 1, tried, cell) }
+            s.table[at] = s.known(at, key) & ~3u64 | (score + 1).to_u64()
+            return score
+        }
+        tried |= cell
+        tries.next()
+    }
+    s.table[at] = s.known(at, key) & ~12u64 | (least + 1).to_u64() << 2u64
+    least
+}
+
+/// A drop into `cell` has decided a position after those into `tried` had not.
+@inline(always)
+@overflow(wrap)
+fn Exact.learn(mut s: Exact, side: u64, tried: u64, cell: u64) {
+    let left = tried
+    while left != 0 {
+        s.weights[side][left.trailing_zeros()] -= 8
+        s.weights[side][cell.trailing_zeros()] += 8
+        left &= left - 1
+    }
+}
+
+/// The entry of a position, a new one if another position has its place.
+@inline(always)
+fn Exact.known(s: Exact, at: u64, key: u64) -> u64 {
+    let entry = s.table[at]
+    if entry >> 4u64 == key { entry } else { key << 4u64 | NOTHING_KNOWN }
+}
+
+/// The outcome for the player to move: whether they can win, and if not, whether they can draw.
+fn Exact.solve(mut s: Exact, own: u64, all: u64, threats: u64, report: Exact -> ()) -> i32 fails { LimitPassed } {
+    if s.standard && all == s.grid.cells { return 0 }
+    let score = s.search(own, all, threats, 0, report)?
+    if score != 0 { return score }
+    s.search(own, all, threats, -1, report)?
+}
+
+/// The best move of a round that is not over, and the outcome.
+pub fn Exact.run(mut s: Exact, stones: Stones, table_bits: u64, report: Exact -> ()) -> Choice fails { LimitPassed } {
+    let landing = s.grid.landing(stones.all)
+    let wins = landing & s.grid.lines(stones.own)
+    if wins != 0 { return Choice { action: s.grid.first(wins), score: 1 } }
+    let safe = Grid.safe(landing, s.grid.lines(stones.own ^ stones.all))
+    if safe == 0 { return Choice { action: s.grid.first(landing), score: -1 } }
+
+    // Only now, as clearing a large table takes longer than all of the above.
+    s.table = Vec.filled(1u64 << table_bits, 0)
+    let tries = s.tries(stones.own, stones.all, safe)
+    let best = Choice { action: NO_ACTION, score: -2 }
+    while tries.first() != 0 && best.score < 1 {
+        let rank = tries.first()
+        let cell = safe & s.grid.ranked[rank]
+        let outcome = -s.solve(stones.own ^ stones.all, stones.all | cell, tries.lines[rank], report)?
+        if outcome > best.score { best = Choice { action: s.grid.first(cell), score: outcome } }
+        tries.next()
+    }
+    best
+}

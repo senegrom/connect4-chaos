@@ -1,0 +1,80 @@
+/// The one-word boards against the same questions asked cell by cell.
+namespace search
+
+/// Whether a run of `connect` of these cells goes through this one, the cell itself taken for granted.
+fn completes(g: Grid, pieces: u64, col: i64, row: i64) -> bool {
+    let steps: [(i64, i64); 4] = [(0, 1), (1, 0), (1, 1), (1, -1)]
+    for step in steps {
+        let run: u64 = 1
+        for way in [1i64, -1] {
+            let n: i64 = 1
+            while holds(g, pieces, col + way * n * step.0, row + way * n * step.1) {
+                run += 1
+                n += 1
+            }
+        }
+        if run >= g.connect { return true }
+    }
+    false
+}
+
+fn holds(g: Grid, pieces: u64, col: i64, row: i64) -> bool {
+    col >= 0 && col < g.cols.to_i64() && row >= 0 && row < g.stride.to_i64() - 1
+        && pieces >> (col * g.stride.to_i64() + row).to_u64() & 1 == 1
+}
+
+test "winning cells, safe drops, mirror images and order on boards of every size" (seed: u64) {
+    let dice = Dice { state: seed * 7_919 + 3 }
+    for rows in 4..8u64 {
+        for cols in 4..8u64 {
+            for connect in 3..6u64 {
+                if connect > std.num.max(rows, cols) { continue }
+                let g = Grid.new(rows, cols, connect)
+                let own: u64 = 0
+                let all: u64 = 0
+                let column = (1u64 << rows) - 1
+                for _ in 0..dice.roll(rows * cols) {
+                    let cell = g.landing(all) & column << dice.roll(cols) * g.stride
+                    all |= cell
+                    if dice.roll(2) == 0 { own |= cell }
+                }
+                let lines = g.lines(own)
+                if connect == 4 { assert g.fours(own) & ~all == lines & ~all }
+                for col in 0..cols {
+                    for row in 0..rows {
+                        assert (lines >> col * g.stride + row & 1 == 1) == completes(g, own, col.to_i64(), row.to_i64())
+                    }
+                }
+
+                // A drop is safe if the other player then wins with none of theirs.
+                let safe = Grid.safe(g.landing(all), lines)
+                for col in 0..cols {
+                    let cell = g.landing(all) & column << col * g.stride
+                    if cell != 0 { assert (safe & cell != 0) == (g.landing(all | cell) & lines == 0) }
+                }
+
+                let mirrored: u64 = 0
+                for col in 0..cols { mirrored |= (own >> col * g.stride & column) << (cols - 1 - col) * g.stride }
+                assert g.mirrored(own) == mirrored
+            }
+        }
+    }
+}
+
+test "drops are tried by weight, and none twice" (seed: u64) {
+    let dice = Dice { state: seed + 77 }
+    for _ in 0..200u64 {
+        let tries = Tries.new()
+        let count = dice.roll(8)
+        for rank in 1..count + 1 { tries.add((dice.roll(1_000) << 3u64 | rank).to_i64() - 4_000, rank) }
+        let last = std.i64.MAX
+        let seen: u64 = 0
+        while tries.first() != 0 {
+            assert tries.most < last && tries.lines[tries.first()] == tries.first()
+            last = tries.most
+            seen += 1
+            tries.next()
+        }
+        assert seen == count
+    }
+}

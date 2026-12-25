@@ -1,0 +1,127 @@
+/// The rules against a plain model: a grid of cells, one list per column from the bottom up, worked on step by step.
+namespace search
+
+struct Model {
+    columns: Vec<Vec<u64>>  // 0 is Red, 1 is Yellow
+    rows: u64
+}
+
+fn Model.new(rows: u64, cols: u64) -> Model { Model { columns: [[] for _ in 0..cols], rows } }
+
+fn Model.flip(m: Model) -> Model {
+    let next = Model.new(m.rows, m.columns.len())
+    for col in 0..m.columns.len() {
+        for i in 0..m.columns[col].len() { next.columns[col].push(m.columns[col][m.columns[col].len() - 1 - i]) }
+    }
+    next
+}
+
+/// Clockwise the bottom row becomes the first column, and its right end lands first.
+fn Model.rotate(m: Model, clockwise: bool) -> Model {
+    let cols = m.columns.len()
+    let next = Model.new(cols, m.rows)
+    for row in 0..m.rows {
+        for i in 0..cols {
+            let from = if clockwise { cols - 1 - i } else { i }
+            let to = if clockwise { row } else { m.rows - 1 - row }
+            if row < m.columns[from].len() { next.columns[to].push(m.columns[from][row]) }
+        }
+    }
+    next
+}
+
+fn Model.has(m: Model, row: i64, col: i64, player: u64) -> bool {
+    row >= 0 && col >= 0 && col < m.columns.len().to_i64() && row < m.columns[col.to_u64()].len().to_i64()
+        && m.columns[col.to_u64()][row.to_u64()] == player
+}
+
+/// Looks at every run of cells one by one.
+fn Model.has_line(m: Model, player: u64, connect: u64) -> bool {
+    let steps: [(i64, i64); 4] = [(0, 1), (1, 0), (1, 1), (-1, 1)]
+    for row in 0..m.rows.to_i64() {
+        for col in 0..m.columns.len().to_i64() {
+            for step in steps {
+                let length: u64 = 0
+                while length < connect && m.has(row + step.0 * length.to_i64(), col + step.1 * length.to_i64(), player) { length += 1 }
+                if length == connect { return true }
+            }
+        }
+    }
+    false
+}
+
+fn assert_same(r: Rules, board: Board, m: Model) needs { std.test.Asserts } {
+    let s = r.shape(board)
+    assert s.rows == m.rows && s.cols == m.columns.len()
+    for row in 0..s.rows {
+        for col in 0..s.cols {
+            let cell = Cells.at(col * s.stride + row)
+            for player in 0..2u64 { assert board.pieces[player].and(cell).is_empty() != m.has(row.to_i64(), col.to_i64(), player) }
+        }
+    }
+    assert board.pieces[RED].count() + board.pieces[YELLOW].count() == m.columns.fold(0u64) { sum, column => sum + column.len() }
+}
+
+/// A sequence that looks random and comes out the same every time.
+@derive(Copy)
+struct Dice { state: u64 }
+
+@overflow(wrap)
+fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
+    d.state = d.state * 6_364_136_223_846_793_005 + 1_442_695_040_888_963_407
+    (d.state >> 33u64) % sides
+}
+
+test "drops, turns, lines and wins are those of a plain grid" (seed: u64) {
+    let sizes: [(u64, u64, u64); 9] = [(6, 7, 4), (7, 6, 4), (4, 4, 3), (5, 9, 3), (10, 10, 5), (4, 10, 4), (9, 9, 4), (3, 3, 2), (8, 8, 6)]
+    let dice = Dice { state: seed * 1_000_003 + 17 }
+    for size in sizes {
+        let r = Rules.new(size.0, size.1, size.2)
+        let board = r.read(size.0, Vec.filled(size.0 * size.1, 0i32))
+        let m = Model.new(size.0, size.1)
+        for ply in 0..60u64 {
+            let player = ply % 2
+            let cols = m.columns.len()
+            let column = dice.roll(cols)
+            // The cells where a drop wins, asked of the model by dropping.
+            for col in 0..cols {
+                if m.columns[col].len() == m.rows || m.has_line(player, size.2) { continue }
+                m.columns[col].push(player)
+                let cell = Cells.at(col * r.shape(board).stride + m.columns[col].len() - 1)
+                assert r.winning_landings(board, player).and(cell).is_empty() != m.has_line(player, size.2)
+                m.columns[col].truncate(m.columns[col].len() - 1)
+            }
+            match dice.roll(6) {
+                0 => { board = r.turn(board, FLIP); m = m.flip() }
+                1 => { board = r.turn(board, CLOCKWISE); m = m.rotate(true) }
+                2 => { board = r.turn(board, COUNTER_CLOCKWISE); m = m.rotate(false) }
+                _ => if m.columns[column].len() < m.rows {
+                    board = board.with(r.landing(board).and(r.shape(board).columns[column]), player)
+                    m.columns[column].push(player)
+                }
+            }
+            assert_same(r, board, m)
+            for who in 0..2u64 { assert r.has_line(board, who) == m.has_line(who, size.2) }
+            assert r.is_full(board) == (m.columns.fold(0u64) { sum, stack => sum + stack.len() } == size.0 * size.1)
+        }
+    }
+}
+
+test "a mirrored key is the key of the mirrored board" (seed: u64) {
+    let dice = Dice { state: seed + 5 }
+    let r = Rules.new(6, 10, 4)
+    let empty = r.read(6, Vec.filled(60, 0i32))
+    let board = empty
+    let mirror = empty
+    for ply in 0..40u64 {
+        let column = dice.roll(10)
+        let cell = r.landing(board).and(r.shape(board).columns[column])
+        if cell.is_empty() { continue }
+        assert r.column_of(board, cell) == column
+        board = board.with(cell, ply % 2)
+        mirror = mirror.with(r.landing(mirror).and(r.shape(mirror).columns[9 - column]), ply % 2)
+        let key = r.key(Position { board, player: ply % 2 })
+        assert r.mirrored(board, key) == r.key(Position { board: mirror, player: ply % 2 })
+        assert r.mirrored(board, r.mirrored(board, key)) == key
+    }
+}
