@@ -1,0 +1,182 @@
+/// Lines of four and five, looked for all at once: in these sets a bit is not only a cell but also the line that starts
+/// there. W is the low word of a set of cells if the board fits into that, else all of it.
+namespace search
+
+/// For each player, whether they have a line.
+pub fn have_fours<W: Bits + Copy>(pieces: [W; 2], stride: u64) -> [bool; 2] {
+    [has_four(pieces[RED], stride), has_four(pieces[YELLOW], stride)]
+}
+
+@inline(always)
+@overflow(wrap)
+fn has_four<W: Bits + Copy>(pieces: W, stride: u64) -> bool {
+    !fours(pieces, 1).or(fours(pieces, stride - 1)).or(fours(pieces, stride)).or(fours(pieces, stride + 1)).is_empty()
+}
+
+/// Where the lines in one direction start.
+@inline(always)
+@overflow(wrap)
+fn fours<W: Bits + Copy>(pieces: W, step: u64) -> W {
+    let pairs = pieces.and(pieces.down(step))
+    pairs.and(pairs.down(2 * step))
+}
+
+/// Rules.gaps_in for lines of four. Shifts by constants are the faster ones, so there is a copy for every usual height of
+/// a board.
+pub fn gaps_in_fours<W: Bits + Copy>(pieces: W, stride: u64) -> W {
+    match stride {
+        5 => gaps(pieces, 5)
+        6 => gaps(pieces, 6)
+        7 => gaps(pieces, 7)
+        8 => gaps(pieces, 8)
+        9 => gaps(pieces, 9)
+        10 => gaps(pieces, 10)
+        11 => gaps(pieces, 11)
+        _ => gaps(pieces, stride)
+    }
+}
+
+/// Upright, the three other pieces are below the cell.
+@inline(always)
+@overflow(wrap)
+fn gaps<W: Bits + Copy>(pieces: W, stride: u64) -> W {
+    let below = pieces.up(1)
+    let upright = below.and(pieces.and(below).up(2))
+    upright.or(gaps_along(pieces, stride - 1)).or(gaps_along(pieces, stride)).or(gaps_along(pieces, stride + 1))
+}
+
+/// Two of the other pieces are side by side next to the cell, and the third one is behind these two or on the cell's other
+/// side.
+@inline(always)
+@overflow(wrap)
+fn gaps_along<W: Bits + Copy>(pieces: W, step: u64) -> W {
+    let next = pieces.down(step)
+    let pair = pieces.and(next)
+    pair.down(step).and(pieces.down(3 * step).or(pieces.up(step))).or(pair.up(2 * step).and(pieces.up(3 * step).or(next)))
+}
+
+/// How many cells of a set each line has, in binary, at the line's first cell. A line of four that has all four looks as if
+/// it had none, which does no harm: then the round is over, or the line has no pieces.
+@derive(Copy)
+struct Tally<W> {
+    ones: W
+    twos: W
+    fours: W
+}
+
+/// Of lines of four or five.
+@inline(always)
+@overflow(wrap)
+fn tally<W: Bits + Copy>(cells: W, step: u64, length: u64) -> Tally<W> {
+    // Two cells, two more, and perhaps a fifth.
+    let next = cells.down(step)
+    let one = cells.xor(next)
+    let two = cells.and(next)
+    let more = one.down(2 * step)
+    let far = two.down(2 * step)
+    let four = Tally { ones: one.xor(more), twos: two.xor(far).xor(one.and(more)), fours: Bits.of(NO_CELLS) }
+    if length == 4 { return four }
+    let last = cells.down(4 * step)
+    let carry = four.ones.and(last)
+    Tally { ones: four.ones.xor(last), twos: four.twos.xor(carry), fours: two.and(far).or(four.twos.and(carry)) }
+}
+
+@inline(always)
+fn Tally.any<W: Bits + Copy>(t: Tally<W>) -> W { t.ones.or(t.twos).or(t.fours) }
+
+@inline(always)
+fn Tally.among<W: Bits + Copy>(t: Tally<W>, starts: W) -> Tally<W> {
+    Tally { ones: t.ones.and(starts), twos: t.twos.and(starts), fours: t.fours.and(starts) }
+}
+
+/// Both, the second ones `by` bits further on, where there are none yet.
+@inline(always)
+fn Tally.with<W: Bits + Copy>(a: Tally<W>, b: Tally<W>, by: u64) -> Tally<W> {
+    Tally { ones: a.ones.or(b.ones.up(by)), twos: a.twos.or(b.twos.up(by)), fours: a.fours.or(b.fours.up(by)) }
+}
+
+/// The lines in one direction or more: how many pieces of each player and how many playable cells each of them has.
+@derive(Copy)
+struct Lines<W> {
+    own: Tally<W>
+    other: Tally<W>
+    playable: Tally<W>
+}
+
+@inline(always)
+fn Shape.lines_along<W: Bits + Copy>(s: Shape, own: W, other: W, landing: W, direction: u64, length: u64) -> Lines<W> {
+    let step = s.directions[direction]
+    let starts: W = Bits.of(s.starts[direction])
+    Lines { own: tally(own, step, length).among(starts), other: tally(other, step, length).among(starts), playable: tally(landing, step, length).among(starts) }
+}
+
+@inline(always)
+fn Lines.with<W: Bits + Copy>(a: Lines<W>, b: Lines<W>, by: u64) -> Lines<W> {
+    Lines { own: a.own.with(b.own, by), other: a.other.with(b.other, by), playable: a.playable.with(b.playable, by) }
+}
+
+/// What the lines are worth together that have pieces of one player only.
+@inline(always)
+@overflow(wrap)
+fn Lines.worth<W: Bits + Copy>(l: Lines<W>, length: u64, worths: [[[i32; 5]; 5]; 2]) -> i32 {
+    worth(l.own, l.other.any(), l.playable, length, worths[0]) + worth(l.other, l.own.any(), l.playable, length, worths[1])
+}
+
+@inline(always)
+@overflow(wrap)
+fn worth<W: Bits + Copy>(pieces: Tally<W>, spoilt: W, playable: Tally<W>, length: u64, worths: [[i32; 5]; 5]) -> i32 {
+    let ones = pieces.ones.without(spoilt)
+    let twos = pieces.twos.without(spoilt)
+    // A line of four with one piece is worth nothing more when both digits come together.
+    let sum = worth_of(ones.without(twos), playable, if length == 4 { 2 } else { 4 }, worths[1])
+        + worth_of(twos.without(ones), playable, length - 2, worths[2]) + worth_of(ones.and(twos), playable, length - 3, worths[3])
+    if length == 5 { sum += worth_of(pieces.fours.without(spoilt), playable, 1, worths[4]) }
+    sum
+}
+
+/// Of lines that have as many pieces, and this many cells left.
+@inline(always)
+@overflow(wrap)
+fn worth_of<W: Bits + Copy>(lines: W, playable: Tally<W>, left: u64, terms: [i32; 5]) -> i32 {
+    let sum = terms[0] * lines.count().to_i32() + terms[1] * lines.and(playable.ones).count().to_i32()
+    if left >= 2 { sum += terms[2] * lines.and(playable.twos).count().to_i32() }
+    if left >= 3 { sum += terms[3] * lines.and(playable.ones).and(playable.twos).count().to_i32() }
+    if left >= 4 { sum += terms[4] * lines.and(playable.fours).count().to_i32() }
+    sum
+}
+
+/// What all lines are worth together, one direction after the other.
+@inline(always)
+@overflow(wrap)
+fn Shape.worth_by_direction<W: Bits + Copy>(s: Shape, own: W, other: W, landing: W, length: u64, worths: [[[i32; 5]; 5]; 2]) -> i32 {
+    let sum: i32 = 0
+    for direction in 0..4u64 { sum += s.lines_along(own, other, landing, direction, length).worth(length, worths) }
+    sum
+}
+
+/// The same on a small board where all but the upright lines fit into one word next to each other. On 6 by 7 cells the
+/// level ones start in the first 28 bits. The next 28 hold the rising ones, which start in the three lower rows, and the
+/// falling ones, which start in the three upper ones.
+@inline(always)
+@overflow(wrap)
+fn Shape.packed_worth(s: Shape, own: u64, other: u64, landing: u64, length: u64, worths: [[[i32; 5]; 5]; 2]) -> i32 {
+    let upright = s.lines_along(own, other, landing, 0, length)
+    let falling = s.lines_along(own, other, landing, 1, length)
+    let level = s.lines_along(own, other, landing, 2, length)
+    let rising = s.lines_along(own, other, landing, 3, length)
+    upright.worth(length, worths) + level.with(rising, s.sloping_lane).with(falling, s.falling_lane).worth(length, worths)
+}
+
+/// What the open lines of four or five are worth.
+pub fn Rules.lines_worth<W: Bits + Copy>(r: Rules, own: W, other: W, landing: W, lie: u64) -> i32 {
+    let s = r.lying(lie)
+    if own.is_word() && s.sloping_lane > 0 {
+        let a = own.cells().low
+        let b = other.cells().low
+        let c = landing.cells().low
+        if r.connect == 4 { return s.packed_worth(a, b, c, 4, r.line_worths) }
+        return s.packed_worth(a, b, c, 5, r.line_worths)
+    }
+    if r.connect == 4 { return s.worth_by_direction(own, other, landing, 4, r.line_worths) }
+    s.worth_by_direction(own, other, landing, 5, r.line_worths)
+}

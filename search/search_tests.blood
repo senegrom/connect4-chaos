@@ -75,21 +75,91 @@ test "a Chaos depth that takes ten budgets is broken off and does not count" {
 
 test "the table keeps the deeper search and starts afresh when it is full" {
     let table = Table.new()
-    let entry = Entry { key: Cells { low: 1 }, others: 0, score: 5, depth: 4, ply: 1, bound: .Exact, best: 3 }
+    let entry = Entry { tag: Cells { low: 1 }.mixed(), score: 5, depth: 4, ply: 1, bound: .Exact, best: 3 }
     table.store(entry)
     table.store(Entry { score: 6, depth: 3, ..entry })
-    let kept = table.find(entry.key, 0)
+    let kept = table.find(entry.tag)
     assert kept is .Some(known) && known.score == 5
     table.store(Entry { score: 7, ..entry })
-    let replaced = table.find(entry.key, 0)
+    let replaced = table.find(entry.tag)
     assert replaced is .Some(known) && known.score == 7
-    assert table.find(entry.key, 1) is .None
+    assert table.find(entry.tag + 1) is .None
 
-    for i in 2..350_001u64 { table.store(Entry { key: Cells { low: i }, ..entry }) }
+    for i in 2..350_001u64 { table.store(Entry { tag: Cells { low: i }.mixed(), ..entry }) }
     assert table.count == 350_000
-    for i in 1..350_001u64 { assert table.find(Cells { low: i }, 0) is .Some(_) }
-    table.store(Entry { key: Cells { high: 1 }, ..entry })
-    assert table.count == 1 && table.find(entry.key, 0) is .None
+    for i in 1..350_001u64 { assert table.find(Cells { low: i }.mixed()) is .Some(_) }
+    table.store(Entry { tag: Cells { high: 1 }.mixed(), ..entry })
+    assert table.count == 1 && table.find(entry.tag) is .None
+}
+
+test "a position and those it can come round to have a number of their own" {
+    // Every way of up to four steps between three positions: where it ends, how often it was where, and its number.
+    let tags: [u64; 3] = [Cells { low: 1 }.mixed(), Cells { low: 2 }.mixed(), Cells { high: 3 }.mixed()]
+    let ways: Vec<(u64, u64)> = []
+    for steps in 1..=4u64 {
+        for number in 0..81u64 {
+            let left = number
+            let own: u64 = 0
+            let been: u64 = 0
+            let path = Path { start: 0, first: 0, mixed: 0 }
+            for _ in 0..steps {
+                own = left % 3
+                left /= 3
+                been += 1u64 << 8 * own
+                path.mixed = path.mixed.wrapping_add(tags[own])
+            }
+            ways.push((been << 8u64 | own, path.tag(tags[own])))
+        }
+    }
+    for a in ways { for b in ways { assert (a.0 == b.0) == (a.1 == b.1) } }
+}
+
+/// A random round that still goes on, and the tags of the positions that can come round again, one for each occurrence.
+fn random_round(r: Rules, mut dice: Dice) -> (Position, Vec<u64>) {
+    let at = Position { board: Board { pieces: [NO_CELLS; 2], turned: false }, player: RED }
+    let seen: Vec<u64> = [r.key(at).mixed()]
+    for _ in 0..dice.roll(50) {
+        let action = dice.roll(NO_ACTION)
+        let board = at.board
+        if action < FLIP {
+            let cell = r.landing(board).and(r.shape(board).columns[action])
+            if cell.is_empty() { continue }
+            board = board.with(cell, at.player)
+        } else { board = r.turn(board, action) }
+        let next = Position { board, player: 1 - at.player }
+        let tag = r.key(next).mixed()
+        let lines = r.have_lines(board)
+        let times = seen.fold(0u64) { sum, old => if old == tag { sum + 1 } else { sum } }
+        if lines[RED] || lines[YELLOW] || r.is_full(board) || times == 2 { continue }
+        if action < FLIP { seen.clear() }
+        seen.push(tag)
+        at = next
+    }
+    (at, seen)
+}
+
+test "with a budget the moves are tried in another order, and each depth has the same score and as good a move" (seed: u64) {
+    let dice = Dice { state: seed * 6_151 + 11 }
+    for size in [(6u64, 7u64, 4u64), (4, 5, 4), (5, 5, 3), (7, 7, 4), (9, 9, 4), (8, 10, 5)] {
+        let r = Rules.new(size.0, size.1, size.2)
+        let (start, seen) = random_round(r, mut dice)
+        let cols = r.shape(start.board).cols
+        let cells = (size.0 * size.1).to_i32()
+        let limits = Limits { depth: 3, budget: 5_000, turns: 2, quiescence: 4, table: true }
+        // Without the closer look at a turn: it can be broken off, or be there for one of two equal turns only.
+        let free: Vec<Found> = []
+        let first = Chaos.new(move r, RED, limits, seen.clone())
+        let _ = first.run(start, NO_ACTION, cells) { found => if !found.verified { free.push(found) } }
+        let strict: Vec<Found> = []
+        let second = Chaos.new(Rules.new(size.0, size.1, size.2), RED, Limits { depth: free.len().to_i32(), budget: 0, ..limits }, move seen)
+        let _ = second.run(start, NO_ACTION, cells) { found => if !found.verified { strict.push(found) } }
+
+        assert free.len() > 0 && free.len() == strict.len()
+        for i in 0..free.len() {
+            assert free[i].depth == strict[i].depth && free[i].score == strict[i].score
+            assert tie_break(free[i].action, cols) == tie_break(strict[i].action, cols)
+        }
+    }
 }
 
 /// The answer, and the positions it took.

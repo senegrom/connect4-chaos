@@ -9,63 +9,120 @@ pub struct Cells {
 
 pub const NO_CELLS: Cells = Cells {}
 
-@inline(always)
-pub fn Cells.and(a: Cells, b: Cells) -> Cells { Cells { low: a.low & b.low, high: a.high & b.high } }
-
-@inline(always)
-pub fn Cells.or(a: Cells, b: Cells) -> Cells { Cells { low: a.low | b.low, high: a.high | b.high } }
-
-@inline(always)
-@overflow(wrap)
-pub fn Cells.plus(a: Cells, b: Cells) -> Cells {
-    let low = a.low + b.low
-    Cells { low, high: a.high + b.high + if low < a.low { 1 } else { 0 } }
+/// What the inner loops do with a set of cells. A board of up to 7 by 8 cells fits into the low word, and with that alone,
+/// a u64, they take half the time.
+pub trait Bits {
+    /// Whether this is the low word alone.
+    fn is_word(a: Self) -> bool;
+    fn of(cells: Cells) -> Self from {};
+    fn cells(a: Self) -> Cells;
+    /// Bits put down from `index` on, at most a column of them.
+    fn laid(bits: u64, index: u64) -> Self from {};
+    fn and(a: Self, b: Self) -> Self from {};
+    fn or(a: Self, b: Self) -> Self from {};
+    fn xor(a: Self, b: Self) -> Self from {};
+    fn without(a: Self, b: Self) -> Self from {};
+    fn plus(a: Self, b: Self) -> Self from {};
+    /// Every cell `by` bits further on or back, fewer than 64.
+    fn up(a: Self, by: u64) -> Self from {};
+    fn down(a: Self, by: u64) -> Self from {};
+    /// The bits from `index` on, at least a column of them.
+    fn from(a: Self, index: u64) -> u64;
+    fn count(a: Self) -> u64;
+    fn is_empty(a: Self) -> bool;
 }
 
-/// Every cell `by` bits further on, fewer than 64.
-@inline(always)
-@overflow(wrap)
-pub fn Cells.up(a: Cells, by: u64) -> Cells {
-    Cells { low: a.low << by, high: a.high << by | a.low >> 1u64 >> (63 - by) }
+impl Bits for u64 {
+    @inline(always)
+    fn is_word(a: Self) -> bool { true }
+    @inline(always)
+    fn of(cells: Cells) -> Self { cells.low }
+    @inline(always)
+    fn cells(a: Self) -> Cells { Cells { low: a } }
+    @inline(always)
+    @overflow(wrap)
+    fn laid(bits: u64, index: u64) -> Self { bits << index }
+    @inline(always)
+    fn and(a: Self, b: Self) -> Self { a & b }
+    @inline(always)
+    fn or(a: Self, b: Self) -> Self { a | b }
+    @inline(always)
+    fn xor(a: Self, b: Self) -> Self { a ^ b }
+    @inline(always)
+    fn without(a: Self, b: Self) -> Self { a & ~b }
+    @inline(always)
+    @overflow(wrap)
+    fn plus(a: Self, b: Self) -> Self { a + b }
+    @inline(always)
+    @overflow(wrap)
+    fn up(a: Self, by: u64) -> Self { a << by }
+    @inline(always)
+    @overflow(wrap)
+    fn down(a: Self, by: u64) -> Self { a >> by }
+    @inline(always)
+    @overflow(wrap)
+    fn from(a: Self, index: u64) -> u64 { a >> index }
+    @inline(always)
+    fn count(a: Self) -> u64 { a.popcount() }
+    @inline(always)
+    fn is_empty(a: Self) -> bool { a == 0 }
 }
 
-@inline(always)
-@overflow(wrap)
-pub fn Cells.down(a: Cells, by: u64) -> Cells {
-    Cells { low: a.low >> by | a.high << 1u64 << (63 - by), high: a.high >> by }
-}
-
-/// Bits put down from `index` on, at most a column of them.
-@inline(always)
-@overflow(wrap)
-pub fn Cells.laid(bits: u64, index: u64) -> Cells {
-    if index >= 64 { return Cells { high: bits << (index - 64) } }
-    Cells { low: bits << index, high: bits >> 1u64 >> (63 - index) }
+impl Bits for Cells {
+    @inline(always)
+    fn is_word(a: Self) -> bool { false }
+    @inline(always)
+    fn of(cells: Cells) -> Self { cells }
+    @inline(always)
+    fn cells(a: Self) -> Cells { a }
+    @inline(always)
+    @overflow(wrap)
+    fn laid(bits: u64, index: u64) -> Self {
+        if index >= 64 { return Cells { high: bits << (index - 64) } }
+        Cells { low: bits << index, high: bits >> 1u64 >> (63 - index) }
+    }
+    @inline(always)
+    fn and(a: Self, b: Self) -> Self { Cells { low: a.low & b.low, high: a.high & b.high } }
+    @inline(always)
+    fn or(a: Self, b: Self) -> Self { Cells { low: a.low | b.low, high: a.high | b.high } }
+    @inline(always)
+    fn xor(a: Self, b: Self) -> Self { Cells { low: a.low ^ b.low, high: a.high ^ b.high } }
+    @inline(always)
+    fn without(a: Self, b: Self) -> Self { Cells { low: a.low & ~b.low, high: a.high & ~b.high } }
+    @inline(always)
+    @overflow(wrap)
+    fn plus(a: Self, b: Self) -> Self {
+        let low = a.low + b.low
+        Cells { low, high: a.high + b.high + if low < a.low { 1 } else { 0 } }
+    }
+    @inline(always)
+    @overflow(wrap)
+    fn up(a: Self, by: u64) -> Self { Cells { low: a.low << by, high: a.high << by | a.low >> 1u64 >> (63 - by) } }
+    @inline(always)
+    @overflow(wrap)
+    fn down(a: Self, by: u64) -> Self { Cells { low: a.low >> by | a.high << 1u64 << (63 - by), high: a.high >> by } }
+    @inline(always)
+    @overflow(wrap)
+    fn from(a: Self, index: u64) -> u64 {
+        if index >= 64 { a.high >> (index - 64) } else { a.low >> index | a.high << 1u64 << (63 - index) }
+    }
+    @inline(always)
+    @overflow(wrap)
+    fn count(a: Self) -> u64 { a.low.popcount() + a.high.popcount() }
+    @inline(always)
+    fn is_empty(a: Self) -> bool { a.low | a.high == 0 }
 }
 
 /// The set of one cell.
 @inline(always)
 pub fn Cells.at(index: u64) -> Cells { Cells.laid(1, index) }
 
-/// The bits from `index` on, at least a column of them.
-@inline(always)
-@overflow(wrap)
-pub fn Cells.from(a: Cells, index: u64) -> u64 {
-    if index >= 64 { a.high >> (index - 64) } else { a.low >> index | a.high << 1u64 << (63 - index) }
-}
-
-@inline(always)
-pub fn Cells.is_empty(a: Cells) -> bool { a.low | a.high == 0 }
-
 /// Any fixed order will do.
 @inline(always)
 pub fn Cells.is_below(a: Cells, b: Cells) -> bool { a.high < b.high || a.high == b.high && a.low < b.low }
 
-@inline(always)
-@overflow(wrap)
-pub fn Cells.count(a: Cells) -> u64 { a.low.popcount() + a.high.popcount() }
-
-/// All bits mixed into one number, so well that sums of such numbers tell sets of positions apart (splitmix64).
+/// All bits mixed into one number, so well that such numbers and their sums tell positions and sets of them apart
+/// (splitmix64).
 @inline(always)
 @overflow(wrap)
 pub fn Cells.mixed(a: Cells) -> u64 {

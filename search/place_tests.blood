@@ -1,0 +1,99 @@
+/// What the bounded searches keep up to date from move to move, against working it out anew.
+namespace search
+
+fn is_same<W: Bits + Copy>(a: W, b: W) -> bool { a.xor(b).is_empty() }
+
+/// Follows a round of random moves.
+fn assert_kept_up<W: Bits + Copy>(r: Rules, mut dice: Dice) needs { std.test.Asserts } {
+    let board = Board { pieces: [NO_CELLS; 2], turned: false }
+    let player = RED
+    let p: Place<W> = r.place_of(Position { board, player })
+    let turns = r.turns(p)
+    for _ in 0..80u64 {
+        let action = dice.roll(NO_ACTION)
+        if action < FLIP {
+            let cell = r.landing(board).and(r.shape(board).columns[action])
+            if cell.is_empty() { continue }
+            board = board.with(cell, player)
+        } else { board = r.turn(board, action) }
+        player = 1 - player
+        p = r.after_move(p, turns, action)
+        turns = r.turns_after(p, turns, action)
+
+        let anew: Place<W> = r.place_of(Position { board, player })
+        assert p.lie == anew.lie && is_same(p.mine, anew.mine) && is_same(p.theirs, anew.theirs) && is_same(p.landing, anew.landing)
+        assert is_same(p.my_gaps, anew.my_gaps) && is_same(p.their_gaps, anew.their_gaps)
+        assert r.place_key(p, player) == r.key(Position { board, player })
+        assert p.wins().cells() == r.winning_landings(board, player) && p.threats().cells() == r.winning_landings(board, 1 - player)
+        let again = r.turns(p)
+        assert turns.my_lines == again.my_lines && turns.their_lines == again.their_lines
+        for turn in 0..3u64 {
+            assert is_same(turns.mine[turn], again.mine[turn]) && is_same(turns.theirs[turn], again.theirs[turn])
+            let turned = r.turn(board, FLIP + turn)
+            assert turned.pieces[player] == turns.mine[turn].cells() && turned.pieces[1 - player] == turns.theirs[turn].cells()
+            let lines = r.have_lines(turned)
+            assert (turns.my_lines >> turn & 1 == 1) == lines[player] && (turns.their_lines >> turn & 1 == 1) == lines[1 - player]
+        }
+        // The drops it calls safe are the ones after which the opponent has none that wins.
+        let safe = r.safe_drops(p).cells()
+        for column in 0..r.shape(board).cols {
+            let cell = r.landing(board).and(r.shape(board).columns[column])
+            if cell.is_empty() { continue }
+            assert safe.and(cell).is_empty() != r.winning_landings(board.with(cell, player), 1 - player).is_empty()
+        }
+    }
+}
+
+test "after a move a place and its turns are what they would be anew" (seed: u64) {
+    let dice = Dice { state: seed * 77 + 5 }
+    for size in [(6u64, 7u64, 4u64), (5, 7, 4), (7, 7, 4), (7, 8, 5), (4, 4, 3), (6, 9, 4), (3, 5, 2)] {
+        let r = Rules.new(size.0, size.1, size.2)
+        assert r.is_small
+        assert_kept_up<u64>(r, mut dice)
+        assert_kept_up<Cells>(r, mut dice)
+    }
+    for size in [(9u64, 9u64, 4u64), (10, 10, 5), (8, 9, 4), (10, 7, 3), (6, 10, 6)] {
+        let r = Rules.new(size.0, size.1, size.2)
+        assert !r.is_small
+        assert_kept_up<Cells>(r, mut dice)
+    }
+}
+
+test "lines of four and five are worth what their windows are" (seed: u64) {
+    let dice = Dice { state: seed * 991 + 3 }
+    for size in [(6u64, 7u64, 4u64), (7, 6, 4), (7, 7, 4), (5, 8, 4), (8, 7, 4), (6, 9, 4), (6, 7, 5), (9, 6, 5), (4, 4, 4), (9, 9, 4), (10, 10, 5), (10, 8, 4), (9, 7, 5)] {
+        let r = Rules.new(size.0, size.1, size.2)
+        let board = Board { pieces: [NO_CELLS; 2], turned: false }
+        for ply in 0..60u64 {
+            let cell = r.landing(board).and(r.shape(board).columns[dice.roll(r.shape(board).cols)])
+            let next = if dice.roll(8) == 0 { r.turn(board, FLIP + dice.roll(3)) } else { board.with(cell, dice.roll(2)) }
+            if r.have_lines(next)[RED] || r.have_lines(next)[YELLOW] { continue }
+            board = next
+            let landing = r.landing(board)
+            let own = board.pieces[RED]
+            let other = board.pieces[YELLOW]
+            let one_by_one = r.windows_worth(r.shape(board), own, other, landing)
+            assert r.lines_worth(own, other, landing, board.lie()) == one_by_one
+            if r.is_small { assert r.lines_worth(own.low, other.low, landing.low, board.lie()) == one_by_one }
+        }
+    }
+}
+
+test "moves come by weight, the first of equal ones first, and none twice" {
+    let moves = Moves.new()
+    assert moves.next() == NO_ACTION
+    moves.set(3, 50)
+    moves.set(FLIP, 50)
+    moves.set(1, -MATE)
+    moves.set(5, 60)
+    moves.favour(1, 10)
+    // It is none of them, and more weight does not make it one.
+    moves.favour(2, PREFERRED_BONUS)
+    moves.favour(NO_ACTION, PREFERRED_BONUS)
+    moves.settle()
+    assert moves.has(1) && !moves.has(2)
+    for expected in [5u64, 3, FLIP, 1, NO_ACTION] {
+        assert moves.next() == expected
+        if expected != NO_ACTION { let _ = moves.take() }
+    }
+}

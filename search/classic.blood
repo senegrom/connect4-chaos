@@ -23,80 +23,80 @@ pub fn Classic.new(move rules: Rules, ai: u64, quiescence: i32) -> Classic {
 @inline(always)
 fn Classic.is_over(s: Classic) -> bool { s.nodes >= s.limit }
 
-/// Every drop, best first and equal ones from the left. On the cells of `wins` the player wins, on those of `threats`
-/// the opponent would.
-fn Classic.children(s: Classic, board: Board, player: u64, wins: Cells, threats: Cells, preferred: u64, ply: i32) -> Children {
-    let children = Children.new(board)
-    let cols = s.rules.shape(board).cols
-    s.rules.drops(board, player, wins) { child =>
-        let order = centrality(child.action, cols) + s.cutoffs.bonus(child.action, player, ply)
-        if preferred == child.action { order += PREFERRED_BONUS }
-        if !threats.and(s.rules.shape(board).columns[child.action]).is_empty() { order += PREFERRED_BONUS / 2 }
-        if ply <= 1 {
-            let score = s.rules.shape_score(child.board, s.ai)
-            order += if player == s.ai { score } else { -score }
-        }
-        children.add(Child { order: if child.outcome == won_by(player) { MATE } else { order }, ..child })
+/// Every drop. The better its weight, the earlier it is tried, and of equal ones the left one first. One that wins comes
+/// before all others, and one that stops the opponent from winning there before most.
+@overflow(wrap)
+fn Classic.moves<W: Bits + Copy>(s: Classic, p: Place<W>, player: u64, preferred: u64, ply: i32) -> Moves {
+    let moves = Moves.new()
+    let shape = s.rules.lying(p.lie)
+    let threats = p.threats()
+    for column in 0..shape.cols {
+        let here: W = Bits.of(shape.columns[column])
+        if p.landing.and(here).is_empty() { continue }
+        moves.set(column, shape.central[column] + s.cutoffs.history[player][column])
+        if !threats.and(here).is_empty() { moves.favour(column, PREFERRED_BONUS / 2) }
     }
-    children
+    s.cutoffs.favour(mut moves, ply)
+    moves.favour(preferred, PREFERRED_BONUS)
+    // Near the root the drops go by what they make of the board, too.
+    if ply <= 1 {
+        for column in 0..shape.cols {
+            if moves.has(column) { moves.favour(column, -s.rules.worth(s.rules.after_drop(p, column), player != s.ai)) }
+        }
+    }
+    let wins = p.wins()
+    if !wins.is_empty() {
+        for column in 0..shape.cols { if !wins.and(Bits.of(shape.columns[column])).is_empty() { moves.set(column, MATE) } }
+    }
+    moves.settle()
+    moves
 }
 
 /// Past the horizon only threats are followed: a side that can win at once does, and one that must defend tries every
-/// defence.
-fn Classic.follow_threats(mut s: Classic, board: Board, player: u64, low: i32, high: i32, ply: i32, remaining: i32) -> i32 {
+/// defence. Scores are for the player to move, here and in what follows.
+@overflow(wrap)
+fn Classic.follow_threats<W: Bits + Copy>(mut s: Classic, p: Place<W>, player: u64, low: i32, high: i32, ply: i32, remaining: i32) -> i32 {
     if s.is_over() { return 0 }
     s.nodes += 1
-    let opponent = 1 - player
-    if !s.rules.winning_landings(board, player).is_empty() { return mate(player, s.ai, ply) }
-    let threats = s.rules.winning_landings(board, opponent)
-    if threats.is_empty() || remaining <= 0 {
-        let count = threats.count().to_i32()
-        return if player == s.ai { s.rules.score(board, s.ai, 0, count) } else { s.rules.score(board, s.ai, count, 0) }
-    }
+    if !p.wins().is_empty() { return MATE - ply }
+    let threats = p.threats()
+    if threats.is_empty() || remaining <= 0 { return s.rules.quiet_worth(p, player == s.ai) }
 
-    let preferred = if threats.count() == 1 { s.rules.column_of(board, threats) } else { NO_ACTION }
-    let children = s.children(board, player, NO_CELLS, threats, preferred, ply)
-    let maximizing = player == s.ai
-    let alpha = low
-    let beta = high
-    let best = if maximizing { -INFINITE } else { INFINITE }
+    let moves = s.moves(p, player, NO_ACTION, ply)
+    // Without a defence it is a loss in two.
+    let best = ply + 1 - MATE
     let defended = false
-    for i in 0..children.count {
+    while moves.next() != NO_ACTION && !(defended && best >= high) {
         s.nodes += 1
-        let child = children.list[i]
+        let column = moves.take()
         let score: i32 = 0
-        if child.outcome is .Playing {
-            if !s.rules.winning_landings(child.board, opponent).is_empty() { continue }
-            score = s.follow_threats(child.board, opponent, alpha, beta, ply + 1, remaining - 1)
+        if s.rules.drop_ending(p, column) is .Open {
+            let next = s.rules.after_drop(p, column)
+            if !next.wins().is_empty() { continue }
+            score = -s.follow_threats(next, 1 - player, -high, if defended { -std.num.max(low, best) } else { -low }, ply + 1, remaining - 1)
         }
+        best = if defended { std.num.max(best, score) } else { score }
         defended = true
-        if maximizing {
-            best = std.num.max(best, score)
-            alpha = std.num.max(alpha, best)
-        } else {
-            best = std.num.min(best, score)
-            beta = std.num.min(beta, best)
-        }
-        if alpha >= beta { break }
     }
-    if defended { best } else { mate(opponent, s.ai, ply + 1) }
+    best
 }
 
-fn Classic.minimax(mut s: Classic, board: Board, player: u64, depth: i32, low: i32, high: i32, ply: i32) -> i32 {
-    if depth <= 0 { return s.follow_threats(board, player, low, high, ply, s.quiescence) }
+@overflow(wrap)
+fn Classic.negamax<W: Bits + Copy>(mut s: Classic, p: Place<W>, player: u64, depth: i32, low: i32, high: i32, ply: i32) -> i32 {
+    if depth <= 0 { return s.follow_threats(p, player, low, high, ply, s.quiescence) }
     if s.is_over() { return 0 }
     s.nodes += 1
 
     let alpha = low
     let beta = high
     // A position and its mirror image share an entry, whose move is that of the one with the lower key.
-    let own = s.rules.key(Position { board, player })
-    let mirrored = s.rules.mirrored(board, own)
+    let own = s.rules.place_key(p, player)
+    let mirrored = s.rules.mirrored(p.lie, own)
     let flipped = mirrored.is_below(own)
-    let key = if flipped { mirrored } else { own }
-    let cols = s.rules.shape(board).cols
+    let tag = if flipped { mirrored.mixed() } else { own.mixed() }
+    let cols = s.rules.lying(p.lie).cols
     let preferred = NO_ACTION
-    if s.table.find(key, 0) is .Some(known) {
+    if s.table.find(tag) is .Some(known) {
         s.table_hits += 1
         preferred = if flipped { cols - 1 - known.best.to_u64() } else { known.best.to_u64() }
         if known.depth.to_i32() >= depth {
@@ -109,37 +109,37 @@ fn Classic.minimax(mut s: Classic, board: Board, player: u64, depth: i32, low: i
         }
     }
 
-    let best = s.best_drop(board, player, depth, preferred, alpha, beta, ply)
-    if best.action == NO_ACTION { return 0 }
+    let best = s.best_drop(p, player, depth, preferred, alpha, beta, ply)
     let bound: Bound = if best.score <= low { .Upper } else if best.score >= high { .Lower } else { .Exact }
     let column = if flipped { cols - 1 - best.action } else { best.action }
-    s.table.store(Entry { key, others: 0, score: best.score, depth: depth.to_u8(), ply: 0, bound, best: column.to_u8() })
+    s.table.store(Entry { tag, score: best.score, depth: depth.to_u8(), ply: 0, bound, best: column.to_u8() })
     best.score
 }
 
-/// Searches the drops in order until one is too good for the side that chose before.
-fn Classic.best_drop(mut s: Classic, board: Board, player: u64, depth: i32, preferred: u64, low: i32, high: i32, ply: i32) -> Choice {
-    let wins = s.rules.winning_landings(board, player)
-    let children = s.children(board, player, wins, s.rules.winning_landings(board, 1 - player), preferred, ply)
-    if children.count == 0 { return Choice { action: NO_ACTION, score: 0 } }
-    let maximizing = player == s.ai
+/// Searches the drops in order until one is too good for the opponent, who chose before.
+@overflow(wrap)
+fn Classic.best_drop<W: Bits + Copy>(mut s: Classic, p: Place<W>, player: u64, depth: i32, preferred: u64, low: i32, high: i32, ply: i32) -> Choice {
+    let moves = s.moves(p, player, preferred, ply)
     let alpha = low
-    let beta = high
-    let best = Choice { action: children.list[0].action, score: if maximizing { -INFINITE } else { INFINITE } }
-    for i in 0..children.count {
+    let best = Choice { action: NO_ACTION, score: -INFINITE }
+    while alpha < high && moves.next() != NO_ACTION {
         s.nodes += 1
-        let child = children.list[i]
-        let score = if final_score(child.outcome, s.ai, ply) is .Some(known) { known } else {
-            s.minimax(child.board, 1 - player, depth - 1, alpha, beta, ply + 1)
+        let column = moves.take()
+        let score = match s.rules.drop_ending(p, column) {
+            .Won => MATE - ply
+            .Drawn => 0
+            _ => -s.negamax(s.rules.after_drop(p, column), 1 - player, depth - 1, -high, -alpha, ply + 1)
         }
-        if score != best.score && (score > best.score) == maximizing { best = Choice { action: child.action, score } }
-        if maximizing { alpha = std.num.max(alpha, best.score) } else { beta = std.num.min(beta, best.score) }
-        if alpha >= beta {
-            if ply > 0 { s.cutoffs.record(child.action, player, depth, ply) }
-            break
-        }
+        if score > best.score { best = Choice { action: column, score } }
+        alpha = std.num.max(alpha, best.score)
+        if alpha >= high && ply > 0 { s.cutoffs.record(column, player, depth, ply) }
     }
     best
+}
+
+fn Classic.root<W: Bits + Copy>(mut s: Classic, position: Position, depth: i32, preferred: u64, low: i32, high: i32) -> Choice {
+    let p: Place<W> = s.rules.place_of(position)
+    s.best_drop(p, position.player, depth, preferred, low, high, 0)
 }
 
 /// Looks one drop deeper at a time, tries the drop `first` first, and reports each finished depth. After `depth` drops it
@@ -152,7 +152,7 @@ pub fn Classic.run(mut s: Classic, position: Position, first: u64, depth: i32, b
     for d in 1..=empty.to_i32() {
         if d > depth && s.nodes >= budget { break }
         let found = s.deepen(position, d, best)
-        if found.action == NO_ACTION || s.is_over() { break }
+        if s.is_over() { break }
         best = found
         report(best)
         if best.score.abs() >= MATE - d - 1 { break }
@@ -160,10 +160,13 @@ pub fn Classic.run(mut s: Classic, position: Position, first: u64, depth: i32, b
     Found { nodes: s.nodes, table_hits: s.table_hits, ..best }
 }
 
-/// Searches to a depth, with the last result as a guide.
+/// Searches to a depth, with the last result as a guide. Its score is for the AI, whoever is to move.
 fn Classic.deepen(mut s: Classic, position: Position, depth: i32, last: Found) -> Found {
-    let choice = aspiration(depth, last.score) { low, high =>
-        s.best_drop(position.board, position.player, depth, last.action, low, high, 0)
+    let sign: i32 = if position.player == s.ai { 1 } else { -1 }
+    let choice = aspiration(depth, sign * last.score, 180 + depth * 22) { low, high =>
+        if s.rules.is_small { Classic.root<u64>(mut s, position, depth, last.action, low, high) } else {
+            Classic.root<Cells>(mut s, position, depth, last.action, low, high)
+        }
     }
-    Found { action: choice.action, score: choice.score, depth, nodes: s.nodes, table_hits: s.table_hits }
+    Found { action: choice.action, score: sign * choice.score, depth, nodes: s.nodes, table_hits: s.table_hits }
 }

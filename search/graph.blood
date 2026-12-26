@@ -92,10 +92,10 @@ fn Atlas.follow(mut a: Atlas, from: Visit, action: u64, last: bool) -> Option<Ta
         return .Some(.Node(a.number(next.swapped(), mirrored.swapped(), player)?))
     }
     let next = a.rules.turn(from.board, action)
-    match a.rules.turn_outcome(next, RED) {
-        .RedWon => .Some(.Won)
-        .YellowWon => .Some(.Lost)
-        .Playing | .Draw => .Some(.Node(a.number(next.swapped(), a.rules.reflected(next).swapped(), player)?))
+    match a.rules.turn_ending(next, RED) {
+        .Won => .Some(.Won)
+        .Lost => .Some(.Lost)
+        .Open | .Drawn => .Some(.Node(a.number(next.swapped(), a.rules.reflected(next).swapped(), player)?))
     }
 }
 

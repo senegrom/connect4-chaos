@@ -1,0 +1,194 @@
+/// A position as the bounded searches look at it, from the side of the player to move. A move changes only a little of all
+/// this, so it is kept up to date and not worked out anew. W is u64 for a board that fits into one word, and Cells for a
+/// larger one.
+namespace search
+
+@derive(Copy)
+pub struct Place<W> {
+    /// The pieces of the player to move and of the opponent.
+    mine: W
+    theirs: W
+    /// Which of the two shapes in Rules the board has.
+    lie: u64
+    /// The cell each open column's next piece falls into.
+    landing: W
+    /// The cells where one more piece gives the player a line, and the same for the opponent. Taken cells and bits beside
+    /// the board can be among them: they say something only together with `landing` or with the empty cells.
+    my_gaps: W
+    their_gaps: W
+}
+
+/// The pieces after a flip, a clockwise and a counter-clockwise turn of the board, and the turns that give the player a
+/// line and the opponent one: a bit each.
+@derive(Copy)
+pub struct Turns<W> {
+    mine: [W; 3]
+    theirs: [W; 3]
+    my_lines: u64
+    their_lines: u64
+}
+
+pub fn Rules.place<W: Bits + Copy>(r: Rules, mine: W, theirs: W, lie: u64) -> Place<W> {
+    let s = r.lying(lie)
+    let landing = mine.or(theirs).plus(Bits.of(s.bottoms)).and(Bits.of(s.cells))
+    Place { mine, theirs, lie, landing, my_gaps: r.gaps_in(mine, lie), their_gaps: r.gaps_in(theirs, lie) }
+}
+
+pub fn Rules.place_of<W: Bits + Copy>(r: Rules, position: Position) -> Place<W> {
+    let pieces = position.board.pieces
+    r.place(Bits.of(pieces[position.player]), Bits.of(pieces[1 - position.player]), position.board.lie())
+}
+
+/// Rules.key for a place with this player to move.
+@inline(always)
+@overflow(wrap)
+pub fn Rules.place_key<W: Bits + Copy>(r: Rules, p: Place<W>, player: u64) -> Cells {
+    let tops = p.mine.or(p.theirs).plus(Bits.of(r.lying(p.lie).bottoms))
+    let key = tops.or(if player == YELLOW { p.mine } else { p.theirs }).cells()
+    Cells { low: key.low, high: key.high | player << 62u64 | p.lie << 63u64 }
+}
+
+/// The place after a move that can be made.
+@inline(always)
+pub fn Rules.after_move<W: Bits + Copy>(r: Rules, p: Place<W>, turns: Turns<W>, action: u64) -> Place<W> {
+    if action < FLIP { return r.after_drop(p, action) }
+    let turn = action - FLIP
+    r.place(turns.theirs[turn], turns.mine[turn], if turn == 0 { p.lie } else { r.across(p.lie) })
+}
+
+@inline(always)
+pub fn Rules.after_drop<W: Bits + Copy>(r: Rules, p: Place<W>, column: u64) -> Place<W> {
+    let here: W = Bits.of(r.lying(p.lie).columns[column])
+    let cell = p.landing.and(here)
+    let theirs = p.mine.or(cell)
+    // The cell above the new piece is the next one to fall into, unless the column is full.
+    let landing = p.landing.without(cell).or(cell.up(1).and(here))
+    Place { mine: p.theirs, theirs, lie: p.lie, landing, my_gaps: p.their_gaps, their_gaps: r.gaps_in(theirs, p.lie) }
+}
+
+@inline(always)
+pub fn Rules.ending<W: Bits + Copy>(r: Rules, p: Place<W>, turns: Turns<W>, action: u64) -> Ending {
+    if action < FLIP { return r.drop_ending(p, action) }
+    let turn = action - FLIP
+    // A line for both loses the round. A turn keeps the pieces, so it never fills the board.
+    if turns.their_lines >> turn & 1 == 1 { .Lost } else if turns.my_lines >> turn & 1 == 1 { .Won } else { .Open }
+}
+
+@inline(always)
+pub fn Rules.drop_ending<W: Bits + Copy>(r: Rules, p: Place<W>, column: u64) -> Ending {
+    let here: W = Bits.of(r.lying(p.lie).columns[column])
+    let cell = p.landing.and(here)
+    if !cell.and(p.my_gaps).is_empty() { return .Won }
+    if p.landing.without(cell).or(cell.up(1).and(here)).is_empty() { .Drawn } else { .Open }
+}
+
+/// The cells where a drop wins, and those where one of the opponent's would.
+@inline(always)
+pub fn Place.wins<W: Bits + Copy>(p: Place<W>) -> W { p.my_gaps.and(p.landing) }
+
+@inline(always)
+pub fn Place.threats<W: Bits + Copy>(p: Place<W>) -> W { p.their_gaps.and(p.landing) }
+
+/// The drops after which the opponent has none that wins. If there is one now, only the drop into that cell is left, and
+/// if there are two, none. A drop into the cell below a gap of theirs would open that gap to them.
+pub fn Rules.safe_drops<W: Bits + Copy>(r: Rules, p: Place<W>) -> W {
+    let threats = p.threats()
+    let drops: W = if threats.is_empty() { p.landing } else if threats.count() == 1 { threats } else { Bits.of(NO_CELLS) }
+    drops.without(p.their_gaps.and(Bits.of(r.lying(p.lie).cells)).down(1))
+}
+
+/// What a place is worth to the player to move without looking further, by its pieces and open lines alone.
+pub fn Rules.worth<W: Bits + Copy>(r: Rules, p: Place<W>, is_ai: bool) -> i32 {
+    let own: W = if is_ai { p.mine } else { p.theirs }
+    let other: W = if is_ai { p.theirs } else { p.mine }
+    let worth = r.shape_worth(own, other, p.landing, p.lie)
+    if is_ai { worth } else { -worth }
+}
+
+/// The same with the opponent's threats, for a player who cannot win at once.
+pub fn Rules.quiet_worth<W: Bits + Copy>(r: Rules, p: Place<W>, is_ai: bool) -> i32 {
+    let threats = p.threats().count().to_i32()
+    r.worth(p, is_ai) + if is_ai { threats_worth(0, threats) } else { -threats_worth(threats, 0) }
+}
+
+/// The turns of a place that the opponent has come to by this move, from another one with the turns `from`. After a drop
+/// those are brought up to date.
+@inline(always)
+pub fn Rules.turns_after<W: Bits + Copy>(r: Rules, p: Place<W>, from: Turns<W>, action: u64) -> Turns<W> {
+    if action < FLIP { r.turns_after_drop(p, from, action) } else { r.turns(p) }
+}
+
+pub fn Rules.turns<W: Bits + Copy>(r: Rules, p: Place<W>) -> Turns<W> {
+    let flip = r.flip([p.mine, p.theirs], p.lie)
+    let clockwise = r.rotate([p.mine, p.theirs], p.lie, CLOCKWISE)
+    let back = r.rotate([p.mine, p.theirs], p.lie, COUNTER_CLOCKWISE)
+    r.turns_with([flip[0], clockwise[0], back[0]], [flip[1], clockwise[1], back[1]], p.lie)
+}
+
+/// The opponent's drop puts one more piece into one column of each turned board. After a flip it is the lowest of its
+/// column. In a rotation its row becomes a column, and the pieces on one side of it fall first: it lands on as many as
+/// there are.
+@inline(always)
+@overflow(wrap)
+fn Rules.turns_after_drop<W: Bits + Copy>(r: Rules, p: Place<W>, from: Turns<W>, column: u64) -> Turns<W> {
+    let s = r.lying(p.lie)
+    let t = r.lying(r.across(p.lie))
+    let occupied = p.mine.or(p.theirs)
+    let here: W = Bits.of(s.columns[column])
+    let row = occupied.and(here).count() - 1
+    let bottoms: W = Bits.of(s.bottoms)
+    let neighbours = occupied.and(bottoms.up(row))
+    let left = neighbours.and(Bits.of(s.before[column])).count()
+    let right = neighbours.count() - 1 - left
+    let there: W = Bits.of(t.columns[row])
+    let back: W = Bits.of(t.columns[s.rows - 1 - row])
+    // In each column, the cells from the new piece's one up.
+    let above = [here, there.up(right).and(there), back.up(left).and(back)]
+    r.turns_with(
+        [moved_up(from.theirs[0], above[0]), moved_up(from.theirs[1], above[1]), moved_up(from.theirs[2], above[2])]
+        [with_new(from.mine[0], above[0]), with_new(from.mine[1], above[1]), with_new(from.mine[2], above[2])]
+        p.lie
+    )
+}
+
+/// What stands in these cells moves up by one, as bits do that are added to themselves.
+@inline(always)
+fn moved_up<W: Bits + Copy>(pieces: W, above: W) -> W { pieces.plus(pieces.and(above)) }
+
+/// The same, with a new piece in the lowest of these cells.
+@inline(always)
+fn with_new<W: Bits + Copy>(pieces: W, above: W) -> W { moved_up(pieces, above).or(above.without(above.up(1))) }
+
+/// Adds who has a line.
+@inline(always)
+fn Rules.turns_with<W: Bits + Copy>(r: Rules, mine: [W; 3], theirs: [W; 3], lie: u64) -> Turns<W> {
+    let flip = r.lines_in([mine[0], theirs[0]], lie)
+    let clockwise = r.lines_in([mine[1], theirs[1]], r.across(lie))
+    let back = r.lines_in([mine[2], theirs[2]], r.across(lie))
+    Turns { mine, theirs, my_lines: bits([flip[0], clockwise[0], back[0]]), their_lines: bits([flip[1], clockwise[1], back[1]]) }
+}
+
+@inline(always)
+priv fn bits(of: [bool; 3]) -> u64 { (if of[0] { 1u64 } else { 0 }) | (if of[1] { 2u64 } else { 0 }) | (if of[2] { 4u64 } else { 0 }) }
+
+/// Whether one of the turns gives a line to the player alone, or to the opponent alone.
+@inline(always)
+pub fn Turns.win<W: Bits + Copy>(t: Turns<W>) -> bool { t.my_lines & ~t.their_lines != 0 }
+
+@inline(always)
+pub fn Turns.threaten<W: Bits + Copy>(t: Turns<W>) -> bool { t.their_lines & ~t.my_lines != 0 }
+
+/// Whether a turn makes the same of the board as an earlier one.
+@inline(always)
+pub fn Rules.is_double<W: Bits + Copy>(r: Rules, turns: Turns<W>, turn: u64) -> bool {
+    match turn {
+        0 => false
+        1 => r.square && turns.same(0, 1)
+        _ => turns.same(1, 2) || r.square && turns.same(0, 2)
+    }
+}
+
+@inline(always)
+fn Turns.same<W: Bits + Copy>(t: Turns<W>, a: u64, b: u64) -> bool {
+    t.mine[a].xor(t.mine[b]).or(t.theirs[a].xor(t.theirs[b])).is_empty()
+}

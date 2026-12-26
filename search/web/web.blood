@@ -40,14 +40,15 @@ fn Request.position(r: Request, rules: search.Rules) -> search.Position {
     search.Position { board: rules.read(r.rows, r.cells), player: r.player }
 }
 
-/// Each one is its rows, its player, its count and its cells.
-fn Request.occurrences(r: Request, rules: search.Rules) -> Vec<search.Seen> {
-    let list: Vec<search.Seen> = []
+/// Their tags, one for each occurrence. In the request a position is its rows, its player, its count and its cells.
+fn Request.occurrences(r: Request, rules: search.Rules) -> Vec<u64> {
+    let list: Vec<u64> = []
     let length = 3 + r.cells.len()
     for i in 0..r.seen.len() / length {
         let numbers = r.seen[i * length..(i + 1) * length]
         let board = rules.read(numbers[0].to_u64(), numbers[3..])
-        list.push(search.Seen { key: rules.key(search.Position { board, player: numbers[1].to_u64() - 1 }), count: numbers[2].to_u64() })
+        let tag = rules.key(search.Position { board, player: numbers[1].to_u64() - 1 }).mixed()
+        for _ in 0..numbers[2] { list.push(tag) }
     }
     list
 }

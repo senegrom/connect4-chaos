@@ -7,8 +7,9 @@ import { solveChaosProofPosition } from '../src/chaos-proof.js';
 import { solveChaosPosition } from '../src/chaos-solver.js';
 import { solveClassicPosition } from '../src/classic-solver.js';
 import {
-  RED, applyAction, createBoard, immediateWinningActions, legalActions, otherPlayer, resolveActionOutcome,
+  RED, YELLOW, applyAction, createBoard, immediateWinningActions, legalActions, otherPlayer, resolveActionOutcome,
 } from '../src/engine.js';
+import { runSearch } from '../src/search-kernel.js';
 import * as chaosProof from './reference/chaos-proof.js';
 import * as chaosSolver from './reference/chaos-solver.js';
 import * as classicSolver from './reference/classic-solver.js';
@@ -21,6 +22,9 @@ function dice(seed) {
     return Math.floor(state / 2 ** 32 * sides);
   };
 }
+
+/** A board from its rows as text, "2001/2002": 0 for an empty cell. */
+const readBoard = (text) => text.split('/').map((row) => Array.from(row, Number));
 
 /** A position of a random round, which still goes on: with `empty` empty cells, or with more if the round gets stuck. */
 function endgame(roll, [rows, cols, connect], chaosMode, empty) {
@@ -102,21 +106,26 @@ test('a long exact search reports every 65,536 positions', () => {
 
 const MATE_SCORE = 10_000_000;
 
-/** What a position is worth to the AI by plain minimax over the page's evaluation: every move, and nothing clever. */
-function plainMinimax({ board, currentPlayer, connect, chaosMode }, aiPlayer, depth, ply = 0) {
-  const won = (winner) => (winner === aiPlayer ? MATE_SCORE - ply : ply - MATE_SCORE);
+/** What a position is worth to the AI by plain minimax over the page's evaluation: every move, and nothing clever. After
+ * the last one it goes on for up to `threats` moves while the opponent could win at once, with the moves that stop that. */
+function plainMinimax({ board, currentPlayer, connect, chaosMode }, aiPlayer, depth, threats = 0, ply = 0) {
+  const won = (winner, at = ply) => (winner === aiPlayer ? MATE_SCORE - at : at - MATE_SCORE);
+  const opponent = otherPlayer(currentPlayer);
+  const winsNow = (at, player) => immediateWinningActions(at, player, connect, chaosMode).length > 0;
   if (depth === 0) {
-    if (immediateWinningActions(board, currentPlayer, connect, chaosMode).length > 0) return won(currentPlayer);
-    return evaluateBoard(board, connect, aiPlayer);
+    if (winsNow(board, currentPlayer)) return won(currentPlayer);
+    if (threats === 0 || !winsNow(board, opponent)) return evaluateBoard(board, connect, aiPlayer);
   }
-  const scores = legalActions(board, chaosMode).map((action) => {
+  const scores = legalActions(board, chaosMode).flatMap((action) => {
     const next = applyAction(board, action, currentPlayer);
     const { status, winner } = resolveActionOutcome(next.board, connect, currentPlayer, action.type,
       action.type === 'drop' ? next : null);
-    if (status !== 'playing') return status === 'won' ? won(winner) : 0;
-    return plainMinimax({ board: next.board, currentPlayer: otherPlayer(currentPlayer), connect, chaosMode },
-      aiPlayer, depth - 1, ply + 1);
+    if (status !== 'playing') return [status === 'won' ? won(winner) : 0];
+    if (depth === 0 && winsNow(next.board, opponent)) return [];
+    return [plainMinimax({ board: next.board, currentPlayer: opponent, connect, chaosMode },
+      aiPlayer, Math.max(depth - 1, 0), depth === 0 ? threats - 1 : threats, ply + 1)];
   });
+  if (scores.length === 0) return won(opponent, ply + 1);
   return currentPlayer === aiPlayer ? Math.max(...scores) : Math.min(...scores);
 }
 
@@ -128,19 +137,83 @@ for (const chaosMode of [true, false]) {
       const kind = kinds[i % kinds.length];
       const position = endgame(roll, kind, chaosMode, roll(kind[0] * kind[1] - 3));
       const aiPlayer = roll(4) ? position.currentPlayer : otherPlayer(position.currentPlayer);
+      const quiescenceDepth = i % 3;
       const scores = [];
       chooseMove(position, {
-        difficulty: 'brutal', aiPlayer, maximumDepth: 2, quiescenceDepth: 0, chaosTransformBudget: 0,
+        difficulty: 'brutal', aiPlayer, maximumDepth: 2, quiescenceDepth, chaosTransformBudget: 0,
         chaosExactEmptyThreshold: 0, onIteration: ({ score }) => scores.push(score),
       });
       // A won or lost round ends the search; one that looks best after a turn is looked at once more.
       scores.slice(0, 2).forEach((score, index) => {
-        assert.equal(score, plainMinimax(position, aiPlayer, index + 1), JSON.stringify({ position, aiPlayer, depth: index + 1 }));
+        assert.equal(score, plainMinimax(position, aiPlayer, index + 1, quiescenceDepth),
+          JSON.stringify({ position, aiPlayer, quiescenceDepth, depth: index + 1 }));
       });
       assert.ok(scores.length > 0);
     }
   });
 }
+
+/** Everything a Chaos search reports: move, score, depth, positions, table hits and whether it looked at a turn once more. */
+function chaosReports(position, aiPlayer, settings) {
+  const reports = [];
+  const answer = runSearch('search_chaos', position, aiPlayer, settings, { onProgress: (report) => reports.push(report.slice(0, 6)) });
+  return { reports, answer: answer.slice(0, 6) };
+}
+
+// With a budget the Chaos search tries its moves in another order, and asks of
+// most only whether they are better. That may decide which of two equal moves
+// it plays, and no score. A search with a small budget is the beginning of one
+// with a large budget: of a depth that was broken off nothing may be left.
+test('a budget changes no score of a Chaos search, and what it breaks off does not count', () => {
+  const roll = dice(13);
+  const kinds = [[4, 4, 3], [4, 4, 4], [5, 4, 3], [5, 5, 4], [4, 6, 4], [6, 7, 4], [8, 8, 4]];
+  let looks = 0, brokenOff = 0, decided = 0;
+  for (let i = 0; i < 210; i += 1) {
+    const [rows, cols, connect] = kinds[i % kinds.length];
+    const position = endgame(roll, [rows, cols, connect], true, 1 + roll(rows * cols));
+    const aiPlayer = roll(4) ? position.currentPlayer : otherPlayer(position.currentPlayer);
+    const quiescence = roll(5);
+    const settings = (depth, budget) => [depth, i % 4, quiescence, 1, 0, budget];
+    const label = JSON.stringify({ position, aiPlayer, settings: settings(1, 0) });
+    const { reports } = chaosReports(position, aiPlayer, settings(1, 4_000));
+    const plain = reports.filter(([, , , , , again]) => !again);
+    const asked = chaosReports(position, aiPlayer, settings(plain.length, 0)).reports;
+    const scores = (list) => list.map(([, score, depth]) => [depth, score]);
+    assert.deepEqual(scores(plain), scores(asked.slice(0, plain.length)), label);
+    // Both look at a turn once more, if that is the best move, unless the budget ends before.
+    const [again, askedAgain] = [reports[plain.length], asked[plain.length]];
+    if (again && askedAgain) assert.deepEqual(scores([again]), scores([askedAgain]), label);
+    if (Math.abs(plain.at(-1)[1]) > MATE_SCORE / 2) decided += 1;
+
+    for (const budget of [1, 5, 20, 80, 300, 1_000]) {
+      const short = chaosReports(position, aiPlayer, settings(1, budget));
+      for (const report of short.reports) {
+        assert.deepEqual(report.slice(0, 5), reports[report[2] - 1]?.slice(0, 5), `${label} ${budget}`);
+        if (report[5]) looks += 1;
+      }
+      const [action, score, depth] = short.reports.at(-1) ?? [0, 0, 0];
+      assert.deepEqual(short.answer.slice(0, 3), [action, score, depth], `${label} ${budget}`);
+      if (short.answer[3] >= 10 * budget) brokenOff += 1;
+    }
+  }
+  assert.ok(looks > 20 && brokenOff > 100 && decided > 20, `${looks} last looks, ${brokenOff} broken off, ${decided} decided`);
+});
+
+test('a lost player loses as late as possible', () => {
+  // After Yellow's drop Red has that column left, where Yellow wins next, and
+  // every turn of the board gives Yellow a line at once.
+  const chaos = { board: readBoard('1011/2021/2022/1012'), currentPlayer: YELLOW, connect: 3, chaosMode: true };
+  assert.equal(plainMinimax(chaos, YELLOW, 2), MATE_SCORE - 2);
+  for (const budget of [0, 30]) {
+    const { reports } = chaosReports(chaos, YELLOW, [2, 1, 0, 1, 0, budget]);
+    assert.deepEqual(reports.at(-1).slice(0, 3), [1, MATE_SCORE - 2, 2], `budget ${budget}`);
+  }
+  // Red's answer to Yellow's drop makes two threats. Looking one drop ahead,
+  // only following threats shows it.
+  const classic = { board: readBoard('2001/2002/1001/2101'), currentPlayer: YELLOW, connect: 3, chaosMode: false };
+  const { score } = chooseMove(classic, { difficulty: 'brutal', maximumDepth: 1, quiescenceDepth: 2 });
+  assert.deepEqual([score, plainMinimax(classic, YELLOW, 1, 2)], [3 - MATE_SCORE, 3 - MATE_SCORE]);
+});
 
 test('three and four drops that win at once weigh as much as on the page', () => {
   for (const [board, currentPlayer, connect] of [
@@ -148,7 +221,7 @@ test('three and four drops that win at once weigh as much as on the page', () =>
     ['000000000/000000000/000000000/000100002/012210021', 1, 3],
   ]) {
     const position = {
-      board: board.split('/').map((row) => Array.from(row, Number)), currentPlayer, connect, chaosMode: false,
+      board: readBoard(board), currentPlayer, connect, chaosMode: false,
     };
     for (const aiPlayer of [1, 2]) {
       const scores = [];
