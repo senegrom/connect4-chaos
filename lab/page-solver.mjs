@@ -15,14 +15,12 @@ export function boardOf(geometry, position) {
   return board;
 }
 
-/** Table bits for one call, if the caller names none: large where a policy has few and long searches. */
-export function bitsFor(geometry) {
-  const { cellCount } = geometry;
-  return cellCount <= 16 ? 14 : cellCount <= 25 ? 18 : cellCount <= 36 ? 21 : 22;
-}
+/** Table bits for one call: every call clears its table, so many short searches want a small one. */
+const bitsFor = (geometry) => (geometry.cellCount >= 42 ? 16 : 18);
 
 export function createPageSolver(geometry, { maximumNodes = Infinity, tableBits = 22, way = process.env.PAGE_WAY ?? 'page' } = {}) {
-  const bits = process.env.PAGE_BITS ? Number(process.env.PAGE_BITS) : tableBits;
+  const wanted = process.env.PAGE_BITS;
+  const bits = wanted === 'auto' ? bitsFor(geometry) : wanted ? Number(wanted) : tableBits;
   const counts = { nodes: 0, hits: 0, stores: 0, collisions: 0, tableBits: bits, calls: 0 };
   const { connect } = geometry;
   if (way === 'kernel') {
