@@ -29,4 +29,8 @@ for (const [file, names] of [['engine.js', ['applyAction', 'resolveActionOutcome
   }
   writeFileSync(`${to}/src/${file}`, text);
 }
+// What it would bring to have the worker ready before the first move: only for the comparison, `node lab/site.mjs from to early`.
+if (process.argv[4] === 'early') {
+  writeFileSync(`${to}/src/app.js`, `${readFileSync(`${to}/src/app.js`, 'utf8')}\nsetTimeout(() => { if (isAiGame() && state.config.opponent !== 'neural') ensureAiWorker(); }, 200);\n`);
+}
 console.log(`${to} is ready`);

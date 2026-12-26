@@ -8,6 +8,7 @@ export async function module(base) {
   const [load, { SEARCH_WASM }] = await timed(() => import(`${base}search-wasm.js`));
   const [base64, bytes] = await timed(() => Uint8Array.from(atob(SEARCH_WASM), (letter) => letter.charCodeAt(0)));
   const [again] = await timed(() => Uint8Array.from(atob(SEARCH_WASM), (letter) => letter.charCodeAt(0)));
+  const [loop] = await timed(() => { const text = atob(SEARCH_WASM), out = new Uint8Array(text.length); for (let i = 0; i < text.length; i += 1) out[i] = text.charCodeAt(i); return out; });
   const own = typeof Uint8Array.fromBase64 === 'function' ? (await timed(() => Uint8Array.fromBase64(SEARCH_WASM)))[0] : null;
   const [compile, compiled] = await timed(() => new WebAssembly.Module(bytes));
   const [start] = await timed(() => { new WebAssembly.Instance(compiled, { env: { progress() {} } }).exports.__wasm_call_ctors(); });
@@ -15,7 +16,7 @@ export async function module(base) {
   const board = [[0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 2, 0, 0, 0], [0, 0, 1, 1, 2, 0, 0]];
   const searches = [];
   for (let i = 0; i < 6; i += 1) searches.push(round((await timed(() => runSearch('search_chaos', { board, connect: 4, currentPlayer: 1 }, 1, [6, 2, 4, 1, 3, 285714], {})))[0]));
-  return { step: 'module', load: round(load), base64: round(base64), again: round(again), fromBase64: own === null ? null : round(own), compile: round(compile), start: round(start), searches };
+  return { step: 'module', load: round(load), base64: round(base64), again: round(again), loop: round(loop), fromBase64: own === null ? null : round(own), compile: round(compile), start: round(start), searches };
 }
 
 const DECODERS = {

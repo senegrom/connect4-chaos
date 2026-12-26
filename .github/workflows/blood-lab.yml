@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-26.04, ubuntu-26.04-arm]
+        runner: [ubuntu-26.04]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -30,8 +30,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [webkit, chromium]
-        runner: [macos-15]
+        include:
+          - { runner: macos-15, engine: webkit, job: page }
+          - { runner: macos-15, engine: chromium, job: page }
+          - { runner: ubuntu-24.04, engine: webkit chromium, job: load }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -49,6 +51,6 @@ jobs:
       - name: Lab
         run: bash lab/run.sh
         env:
-          JOB: page
+          JOB: ${{ matrix.job }}
           ENGINE: ${{ matrix.engine }}
           PYTHONUNBUFFERED: '1'

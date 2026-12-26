@@ -31,6 +31,7 @@ def address(place):
         return place
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Handler, directory=place))
     server.daemon_threads = True
+    server.handle_error = lambda *a: None  # a browser that closes its connections is no news
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return f'http://127.0.0.1:{server.server_port}/'
 
@@ -113,7 +114,9 @@ def first(playwright, browser):
         for name, config in CONFIGS.items():
             if folder.startswith('http') and name not in ('chaos brutal', 'classic brutal', 'classic perfect'):
                 continue
-            for workers in ('allow', 'block'):
+            if name not in os.environ.get('ONLY', name).split(','):
+                continue
+            for workers in os.environ.get('WORKERS', 'allow,block').split(','):
                 turns, second, graphs, outer = [], [], [], []
                 for _ in range(count):
                     context = context_for(browser, playwright, {**config, 'startingPlayer': 1}, workers)
@@ -158,6 +161,7 @@ def turns(playwright, browser):
             page.bring_to_front()
             page.wait_for_selector('.cell')
             page.wait_for_timeout(1000)
+            page_isolated = page.evaluate('() => window.crossOriginIsolated')
             for index in range(12):
                 board = page.evaluate(BOARD)
                 action = {'type': 'drop', 'column': (2 + number + 3 * index) % len(board[0])} if index < 2 else helper.evaluate(PERSON, [url, board, config['connect'], config['chaosMode']])
@@ -176,6 +180,8 @@ def turns(playwright, browser):
                         entry[1] += took
             context.close()
         later = [turn for turn in every if not turn['new']]
+        if os.environ.get('ISOLATED'):
+            print(f"I {engine}, {name}: isolated {page_isolated}, outside the module, sorted: " + ' '.join(f"{turn.get('outside', 0):.2f}" for turn in sorted(later, key=lambda turn: turn.get('outside', 0))), flush=True)
         keys = ['whole', 'animation', 'before', 'worker', 'in worker', 'module', 'outside', 'data', 'result on its way', 'after', 'busy with reports', 'reports']
         mean = lambda key: sum(turn.get(key, 0) for turn in later) / max(1, len(later))
         print(f"T {engine}, {name}: {len(later)} turns after the first\n    mean:   " + show({key: mean(key) for key in keys}, keys) + "\n    median: " + show({key: middle([turn.get(key, 0) for turn in later]) for key in keys}, keys)
