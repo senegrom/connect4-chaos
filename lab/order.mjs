@@ -6,10 +6,10 @@ import { orderedSource } from './order-patch.mjs';
 import { createPageSolver } from './page-solver.mjs';
 
 const source = readFileSync('scripts/perfect-classic-policy.mjs', 'utf8');
-const [name, count = '3000', bitList = '22', ways = 'as it is,learn,threats'] = process.argv.slice(2);
+const [name, count = '3000', bitList = '22', ways = 'as it is,learn,fresh,halve,threats,both'] = process.argv.slice(2);
 const { createGeometry, createExactSolver, replayPerfectClassicPolicy } = await import('../scripts/lab-replay.mjs');
 const makers = { 'as it is': createExactSolver };
-for (const way of ['learn', 'threats']) {
+for (const way of ways.split(',').filter((name) => name !== 'as it is')) {
   writeFileSync(`scripts/lab-order-${way}.mjs`, orderedSource(source, way));
   makers[way] = (await import(`../scripts/lab-order-${way}.mjs`)).createExactSolver;
 }

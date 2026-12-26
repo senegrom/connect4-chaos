@@ -19,6 +19,6 @@ if (mode === 'hook') {
   let text = once(source, 'const exact = createExactSolver(geometry, {', 'const exact = createPageSolver(geometry, {');
   text = once(text, "import { isEntryPoint } from './entry-point.mjs';", "import { isEntryPoint } from './entry-point.mjs';\nimport { createPageSolver } from '../lab/page-solver.mjs';");
   writeFileSync(file, text);
-} else if (mode === 'learn' || mode === 'threats') {
+} else if (['learn', 'fresh', 'halve', 'slow', 'slower', 'threats', 'both'].includes(mode)) {
   writeFileSync(file, orderedSource(source, mode));
-} else throw new Error('hook, page, learn or threats');
+} else throw new Error('hook, page, learn, fresh, halve, threats or both');
