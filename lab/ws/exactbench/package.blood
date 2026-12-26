@@ -1,0 +1,6 @@
+/// Times the exact solver of search/ as a native program.
+Package {
+    name: "exactbench"
+    entry: "exactbench.main"
+    deps: [Dep { name: "search" }]
+}

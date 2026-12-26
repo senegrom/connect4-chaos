@@ -1,0 +1,48 @@
+/// The exact classic solver of search/, timed on positions from a file, one per line: rows, columns, line length and the
+/// columns played so far, counted from 1.
+namespace exactbench
+
+/// The stones after these drops, as the player to move sees them.
+fn played(grid: search.Grid, moves: str) -> search.Stones {
+    let own: u64 = 0
+    let all: u64 = 0
+    if moves != "-" {
+        for i in 0..moves.len() {
+            let col = moves.byte(i).to_u64() - 49
+            let column = ((1u64 << grid.stride) - 1) << (col * grid.stride)
+            let cell = grid.landing(all) & column
+            own = own ^ all
+            all = all | cell
+        }
+    }
+    search.Stones { own, all }
+}
+
+fn timed(line: str, bits: u64) -> str fails { std.Malformed, std.Overflow } {
+    let parts = line.split(" ")
+    let rows = std.num.parse_u64(parts[0])?
+    let cols = std.num.parse_u64(parts[1])?
+    let grid = search.Grid.new(rows, cols, std.num.parse_u64(parts[2])?)
+    let stones = played(grid, parts[3])
+    let start = std.perf.now_ns()
+    let solver = search.Exact.new(move grid, 18_446_744_073_709_551_615, false)
+    let best = solver.run(stones, bits, search.NO_ACTION) { _ => () }
+    let took = std.perf.now_ns() - start
+    "${rows}x$cols ${best.action} ${best.score} ${solver.nodes} ${solver.table_hits} $took 0\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        let args = std.os.args()
+        let bits = std.num.parse_u64(args[1])?
+        let text = std.sys.Fs.read_text(args[0])?
+        for line in text.lines() {
+            if line.len() > 0 { std.sys.Stdio.write_out(timed(line, bits)?)? }
+        }
+        0
+    } catch {
+        std.sys.IoError { .. } => 1
+        std.Malformed { .. } => 2
+        std.Overflow { .. } => 3
+    }
+}

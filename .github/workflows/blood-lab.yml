@@ -1,0 +1,41 @@
+name: Blood lab
+on:
+  push:
+    branches: ['blood-lab**']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  lab:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-26.04-arm]
+        part: [exact]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - name: Install Blood
+        shell: bash
+        run: |
+          mkdir -p ~/.local/blood && cd ~/.local/blood
+          if [ "$(uname -m)" = x86_64 ]; then a=linux-x86_64 s=d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
+          else a=linux-arm64 s=6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870; fi
+          curl -fsSL --retry 5 -o ~/blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.21/blood-0.0.21-$a.tar.gz
+          echo "$s  $HOME/blood.tar.gz" | sha256sum -c -
+          tar -xzf ~/blood.tar.gz && echo "$PWD" >> "$GITHUB_PATH"
+      - name: Lab
+        run: bash lab/run.sh
+        env:
+          PART: ${{ matrix.part }}
+          BLOOD_CC: /usr/bin/clang-21
+          BLOOD_WASM_LD: /usr/bin/wasm-ld-21
