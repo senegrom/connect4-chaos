@@ -12,8 +12,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-26.04, ubuntu-26.04-arm]
-        part: [exact, turn]
+        include:
+          - { runner: ubuntu-26.04, part: big }
+          - { runner: ubuntu-26.04-arm, part: big }
+          - { runner: ubuntu-26.04, part: tables }
+          - { runner: macos-15, part: mac }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -23,15 +26,17 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - run: npm ci --ignore-scripts
       - name: Install Blood
         shell: bash
         run: |
           mkdir -p ~/.local/blood && cd ~/.local/blood
-          if [ "$(uname -m)" = x86_64 ]; then a=linux-x86_64 s=d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
-          else a=linux-arm64 s=6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870; fi
+          case "$(uname -sm)" in
+            "Linux x86_64") a=linux-x86_64 s=d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c ;;
+            "Linux aarch64") a=linux-arm64 s=6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870 ;;
+            *) a=macos-arm64 s=$(curl -fsSL --retry 5 https://github.com/anomalyco/blood/releases/download/v0.0.21/SHA256SUMS.txt | grep macos-arm64 | cut -d' ' -f1) ;;
+          esac
           curl -fsSL --retry 5 -o ~/blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.21/blood-0.0.21-$a.tar.gz
-          echo "$s  $HOME/blood.tar.gz" | sha256sum -c -
+          echo "$s  $HOME/blood.tar.gz" | shasum -a 256 -c -
           tar -xzf ~/blood.tar.gz && echo "$PWD" >> "$GITHUB_PATH"
       - name: Lab
         run: bash lab/run.sh

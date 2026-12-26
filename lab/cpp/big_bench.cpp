@@ -50,7 +50,12 @@ int main(int argc, char** argv) {
       found += mine;
     });
     std::cout << "c++: " << megabytes << " MB shared by " << workers << " threads: made in " << made << " s, " << ops * static_cast<u64>(workers)
-              << " fetch_or in " << set << " s, " << added << " new, " << found << " counted in " << connect4::secondsSince(start) << " s\n";
+              << " fetch_or in " << set << " s, " << added << " new, " << found << " counted in " << connect4::secondsSince(start) << " s";
+    start = now();
+    connect4::Crc32 crc;
+    const std::size_t bytes = std::min<std::size_t>(words.size() * 8, std::size_t{2} << 30);
+    for (std::size_t at = 0; at + (64u << 20) <= bytes; at += 64u << 20) crc.update(reinterpret_cast<const char*>(words.data()) + at, 64u << 20);
+    std::cout << ", up to 2 GB of its bytes with their crc " << crc.value() << " in " << connect4::secondsSince(start) << " s\n";
     return 0;
   }
   const std::string path = argv[2], temporary = path + ".tmp";

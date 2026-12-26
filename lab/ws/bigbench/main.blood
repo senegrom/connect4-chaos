@@ -39,6 +39,19 @@ fn total(numbers: Vec<u64>) -> u64 {
 
 fn seconds(from: u64) -> f64 { (std.perf.now_ns() - from).to_f64() / 1_000_000_000.0 }
 
+/// A checkpoint of such an array: its words are copied into bytes, as an array of atomic words gives no view of its bytes.
+fn packed(words: [Atomic<u64>]) -> (u32, f64) {
+    let start = std.perf.now_ns()
+    let piece: Vec<u8> = Vec.filled(64u64 << 20u64, 0u8)
+    let crc: u32 = 0
+    let step = piece.len() / 8
+    for p in 0..std.num.min(words.len() / step, 32) {
+        for i in 0..step { std.bytes.store_u64_le_slice(mut piece, 8 * i, words[p * step + i].load(.Relaxed)) }
+        crc = std.hash.crc32_from(crc, piece)
+    }
+    (crc, seconds(start))
+}
+
 fn atomics(megabytes: u64, ops: u64, workers: u64) -> str needs { std.tasks.Tasks } {
     let start = std.perf.now_ns()
     let words: Vec<Atomic<u64>> = Vec.zeroed_atomic_u64(megabytes << 17u64)
@@ -49,7 +62,8 @@ fn atomics(megabytes: u64, ops: u64, workers: u64) -> str needs { std.tasks.Task
     let again = std.perf.now_ns()
     let found = total(std.tasks.run_workers(workers) { w => count_bits(words, w, workers) })
     let counted = seconds(again)
-    "blood: $megabytes MB shared by $workers workers of ${std.tasks.Tasks.width()}: made in $made s, ${ops * workers} fetch_or in $set s, $added new, $found counted in $counted s\n"
+    let (crc, copied) = packed(words)
+    "blood: $megabytes MB shared by $workers workers of ${std.tasks.Tasks.width()}: made in $made s, ${ops * workers} fetch_or in $set s, $added new, $found counted in $counted s, up to 2 GB copied to bytes with their crc $crc in $copied s\n"
 }
 
 /// Writes the file in pieces at growing offsets, flushes it, gives it its name, reads it back and maps it.
