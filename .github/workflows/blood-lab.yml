@@ -14,10 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-26.04, what: blood }
-          - { runner: ubuntu-26.04-arm, what: blood }
-          - { runner: macos-15, what: models }
-          - { runner: macos-15, what: card }
+          - { runner: ubuntu-24.04, what: card }
+          - { runner: ubuntu-24.04-arm, what: card }
+          - { runner: macos-15, what: engines }
+          - { runner: macos-15, what: engines, again: 2 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -29,11 +29,11 @@ jobs:
           node-version: 24
       - run: npm ci --ignore-scripts
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: startsWith(matrix.runner, 'macos')
+        if: startsWith(matrix.runner, 'macos') || matrix.what == 'card'
         with:
           python-version: '3.12'
       - name: Browsers
-        if: startsWith(matrix.runner, 'macos')
+        if: startsWith(matrix.runner, 'macos') || matrix.what == 'card'
         run: pip install -r scripts/browser-requirements.txt && python -m playwright install --with-deps webkit chromium
       - name: Install Blood
         if: matrix.what == 'blood'

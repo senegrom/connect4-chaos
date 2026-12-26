@@ -1,5 +1,5 @@
 """The released network with its 3 by 3 convolutions written as Winograd products, F(2x2, 3x3): the same answers with 2.25 times fewer
-multiplications, for the runtime the page already ships. winograd.py <single precision.onnx> <out.onnx> [--check] [--half]"""
+multiplications, for the runtime the page already ships. winograd.py <in.onnx> <out.onnx> [--check]"""
 import sys
 
 import numpy as np
@@ -29,8 +29,12 @@ kept = {t.name: t for t in graph.initializer}
 nodes, added, gone = [], [], set()
 
 
+# The numbers of the model's own precision: half in the released one, single in what to32.py makes of it.
+PRECISION = next(numpy_helper.to_array(t).dtype for t in graph.initializer if list(t.dims) == [384, 384, 3, 3])
+
+
 def constant(name, array):
-    added.append(numpy_helper.from_array(array, name))
+    added.append(numpy_helper.from_array(array.astype(PRECISION) if array.dtype == np.float32 else array, name))
     return name
 
 
@@ -75,10 +79,8 @@ graph.node.extend(nodes)
 rest = [t for t in graph.initializer if t.name not in gone]
 del graph.initializer[:]
 graph.initializer.extend(rest + added)
+del graph.value_info[:]
 print(f'{count} convolutions rewritten; numbers kept {sum(int(np.prod(t.dims)) for t in graph.initializer) / 1e6:.1f} million')
-if '--half' in sys.argv:
-    from onnxconverter_common import float16
-    model = float16.convert_float_to_float16(model, keep_io_types=True)
 onnx.save(model, sys.argv[2])
 if '--check' in sys.argv:
     import onnxruntime

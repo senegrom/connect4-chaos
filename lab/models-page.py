@@ -25,7 +25,7 @@ RUN = """async ([provider, threads, count, model, level]) => {
   for (let i = 0; i < count; i += 1) writePlanes(input, i * 700, 6, 7, 4, true, (row, column) => (row < 2 ? 1 + (row + column) % 2 : 0));
   const times = [];
   let value;
-  for (let i = 0; i < 16; i += 1) {
+  for (let i = 0; i < 24; i += 1) {
     const tensor = new ort.Tensor('float32', input, [count, 7, 10, 10]);
     const start = performance.now();
     const outputs = await session.run({ planes: tensor });
@@ -35,7 +35,7 @@ RUN = """async ([provider, threads, count, model, level]) => {
   }
   times.sort((a, b) => a - b);
   await session.release();
-  return { call: times[5], least: times[0], most: times.at(-1), started, value, threads: ort.env.wasm.numThreads };
+  return { call: times[9], least: times[0], most: times.at(-1), started, value, threads: ort.env.wasm.numThreads };
 }"""
 server, url = serve(clocks=False)
 with sync_playwright() as pw:

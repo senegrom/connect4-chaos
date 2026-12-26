@@ -5,7 +5,7 @@ part() { echo; echo "### $* ($SECONDS s so far)"; }
 models() {
   node -e "import('./scripts/model-source.mjs').then((source) => source.readModelBytes({ allowDownload: true })).then((bytes) => console.log(bytes.length, 'bytes'))"
   MODEL=$(ls .model-cache/*.onnx); ~/lab-env/bin/python lab/to32.py "$MODEL" single.onnx && ~/lab-env/bin/python lab/winograd.py single.onnx rewritten.onnx --check 2>&1 | grep -v device_discovery
-  ~/lab-env/bin/python lab/winograd.py single.onnx rewritten-half.onnx --half; ls -l ./*.onnx | cut -c 20-120
+  ~/lab-env/bin/python lab/winograd.py "$MODEL" rewritten-half.onnx --check 2>&1 | grep -v device_discovery; ls -l ./*.onnx | cut -c 20-120
 }
 case $WHAT in
 node)
@@ -50,9 +50,18 @@ models)
   ;;
 card)
   part recorded answers; node lab/split.mjs 1 16x1:5 one.json
-  part the page with a card that takes 20.2 ms a call; python lab/page.py chromium desktop later card 8 6,7,chaos 6,7,classic 10,10,chaos 10,10,classic
-  export GPU_ARGS='["--enable-unsafe-webgpu", "--ignore-gpu-blocklist"]' GPU_CHANNEL=chromium
-  part the page with the card here; python lab/page.py chromium desktop later gpu 8 6,7,chaos 10,10,chaos
+  part the page with a card that takes 20.2 ms a call; python lab/page.py chromium desktop later card 10 6,7,chaos 6,7,classic 10,10,chaos 10,10,classic
+  ;;
+engines)
+  python -m venv ~/lab-env && ~/lab-env/bin/pip -q install onnx numpy onnxruntime 2>&1 | grep -v notice
+  mkdir -p race && ~/lab-env/bin/python lab/kernel/one.py race && cp lab/kernel/kernel.wasm race/
+  part one convolution of the network; for again in 1 2; do node lab/kernel/race.mjs race 1; python lab/kernel/race-page.py webkit race; python lab/kernel/race-page.py chromium race; done
+  part the network with its convolutions rewritten; models
+  for again in 1 2 3; do part "round $again"
+    for model in released rewritten.onnx rewritten-half.onnx; do python lab/models-page.py webkit wasm 1 1 $model; done
+    for level in basic all; do for model in released rewritten.onnx rewritten-half.onnx; do node --expose-gc lab/runtimes.mjs page 1 $level $model; done; done
+  done
+  for again in 1 2; do for model in released rewritten.onnx rewritten-half.onnx; do python lab/models-page.py webkit wasm 2 1 $model; done; done
   ;;
 esac
 part done

@@ -74,9 +74,7 @@ async function cardNetwork(options) {
       const output = pool[(hash >>> 0) % pool.length];
       policy.set(output.policy, 13 * i); value.set(output.value, 3 * i); q.set(output.q, 39 * i);
     }
-    const left = until - performance.now();
-    if (left > 2) await new Promise((resolve) => setTimeout(resolve, left - 2));
-    while (performance.now() < until) { /* the last moments exactly */ }
+    while (performance.now() < until) { /* a timer here comes far too late on some machines */ }
     return { policy: { data: policy }, value: { data: value }, q: { data: q } };
   } };
   const ort = { Tensor: class { constructor(_type, data, dims) { this.data = data; this.dims = dims; } }, InferenceSession: { create: async () => session } };
