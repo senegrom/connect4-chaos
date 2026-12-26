@@ -2,5 +2,5 @@
 Package {
     name: "kernel"
     caps: []
-    ffi: Ffi { symbols: ["convolve", "arrange"] }
+    ffi: Ffi { symbols: ["convolve", "arrange", "divide", "multiply", "unite"] }
 }

@@ -58,6 +58,35 @@ TIMERS = """(() => { const real = window.setTimeout.bind(window);
   }; })();"""
 
 
+# A strong graphics card played by a clock: every call takes CARD ms, as docs/NEURAL_CHAOS.md has it for eight positions. The answers are
+# recorded ones, dealt by position; everything around them is the page's own code.
+CARD = 20.2
+CARD_NETWORK = """
+async function cardNetwork(options) {
+  const pool = (await (await fetch('/one.json')).json()).flatMap((move) => move.outputs);
+  const session = { async run({ planes }) {
+    const until = performance.now() + CARD;
+    const count = planes.dims[0];
+    const policy = new Float32Array(13 * count), value = new Float32Array(3 * count), q = new Float32Array(39 * count);
+    for (let i = 0; i < count; i += 1) {
+      let hash = 2166136261;
+      for (let k = 0; k < 200; k += 1) hash = Math.imul(hash ^ (planes.data[i * 700 + k] + 2 * k), 16777619);
+      const output = pool[(hash >>> 0) % pool.length];
+      policy.set(output.policy, 13 * i); value.set(output.value, 3 * i); q.set(output.q, 39 * i);
+    }
+    const left = until - performance.now();
+    if (left > 2) await new Promise((resolve) => setTimeout(resolve, left - 2));
+    while (performance.now() < until) { /* the last moments exactly */ }
+    return { policy: { data: policy }, value: { data: value }, q: { data: q } };
+  } };
+  const ort = { Tensor: class { constructor(_type, data, dims) { this.data = data; this.dims = dims; } }, InferenceSession: { create: async () => session } };
+  return manageBackend(await startBackend(ort, null, 'webgpu'), () => { throw new Error('no other network here'); }, options);
+}
+""".replace('CARD;', f'{CARD};')
+CARD_PATCHES = {'/src/neural-runtime.js': [('    return await load(controller.signal, onProgress, options);', '    return await cardNetwork(options);'),
+                                           ('/** Where the runtime and the model are fetched from. */', CARD_NETWORK + '/** Where the runtime and the model are fetched from. */')]}
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, '.mjs': 'text/javascript', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json'}
 

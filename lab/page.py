@@ -1,4 +1,4 @@
-"""Moves of the Neural level in the real page, taken apart: page.py <webkit|chromium> <phone|desktop> <first|later> <cpu|gpu> <moves> [rows,cols,chaos|classic ...]
+"""Moves of the Neural level in the real page, taken apart: page.py <webkit|chromium> <phone|desktop> <first|later> <cpu|gpu|card> <moves> [rows,cols,chaos|classic ...]
 first: as on a first visit, one thread. later: the page is isolated, so several threads."""
 import json
 import os
@@ -8,7 +8,7 @@ import time
 
 from playwright.sync_api import sync_playwright
 
-from labsite import TIMERS, serve
+from labsite import CARD_PATCHES, TIMERS, serve
 
 engine, device, visit, where, moves, *rounds = sys.argv[1:]
 moves = int(moves)
@@ -23,7 +23,7 @@ def ms(value):
     return f'{value:.0f}' if value >= 100 else f'{value:.1f}' if value >= 10 else f'{value:.2f}'
 
 
-server, url = serve(isolated=visit == 'later')
+server, url = serve(isolated=visit == 'later', more=CARD_PATCHES if where == 'card' else None)
 with sync_playwright() as pw:
     options = {'headless': not (where == 'gpu' and os.environ.get('GPU_WINDOW'))}
     if engine == 'chromium':

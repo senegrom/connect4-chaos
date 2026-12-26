@@ -14,10 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-26.04, what: node }
-          - { runner: ubuntu-26.04-arm, what: node }
           - { runner: ubuntu-26.04, what: blood }
-          - { runner: macos-15, what: alone }
+          - { runner: ubuntu-26.04-arm, what: blood }
+          - { runner: macos-15, what: models }
+          - { runner: macos-15, what: card }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:

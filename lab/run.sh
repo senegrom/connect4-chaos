@@ -2,6 +2,11 @@
 # Where the time of a Neural move goes. WHAT says which part this machine does.
 uname -m; { sysctl -n machdep.cpu.brand_string || lscpu | grep 'Model name'; } 2>/dev/null; echo "$(nproc 2>/dev/null || sysctl -n hw.ncpu) cores, node $(node --version)"
 part() { echo; echo "### $* ($SECONDS s so far)"; }
+models() {
+  node -e "import('./scripts/model-source.mjs').then((source) => source.readModelBytes({ allowDownload: true })).then((bytes) => console.log(bytes.length, 'bytes'))"
+  MODEL=$(ls .model-cache/*.onnx); ~/lab-env/bin/python lab/to32.py "$MODEL" single.onnx && ~/lab-env/bin/python lab/winograd.py single.onnx rewritten.onnx --check 2>&1 | grep -v device_discovery
+  ~/lab-env/bin/python lab/winograd.py single.onnx rewritten-half.onnx --half; ls -l ./*.onnx | cut -c 20-120
+}
 case $WHAT in
 node)
   part four threads; node lab/split.mjs 4 16x1:6,64x8:4 four.json
@@ -28,18 +33,26 @@ page)
 blood)
   python3 -m venv ~/lab-env && ~/lab-env/bin/pip -q install onnx numpy onnxruntime onnxconverter-common 2>&1 | tail -2
   export BLOOD_QUERY_V2_COLD=1
-  part one convolution of the network, the page runtime against a plain kernel in Blood
+  part one convolution of the network, the page runtime against two kernels in Blood
   mkdir -p race && ~/lab-env/bin/python lab/kernel/one.py race
-  for level in 2 3; do
-    (cd lab/kernel && blood build kernel --target wasm32-unknown-unknown --emit cdylib --opt $level -o ../../race/kernel.wasm 2>&1 | cut -c1-400 | tail -25)
-    ls -l race/kernel.wasm | cut -c1-120; echo "--opt $level"; node lab/kernel/race.mjs race 1; node lab/kernel/race.mjs race 4
-  done
-  part memory that several workers share; (cd lab/kernel && bash threads.sh)
-  part the network with its convolutions rewritten
-  node -e "import('./scripts/model-source.mjs').then((source) => source.readModelBytes({ allowDownload: true })).then((bytes) => console.log(bytes.length, 'bytes'))"
-  MODEL=$(ls .model-cache/*.onnx); ~/lab-env/bin/python lab/to32.py "$MODEL" single.onnx && ~/lab-env/bin/python lab/winograd.py single.onnx rewritten.onnx --check
-  for threads in 1 4; do for level in basic all; do for model in released single.onnx rewritten.onnx; do node lab/runtimes.mjs plain $threads $level $model; done; done; done
-  node lab/runtimes.mjs plain 4 basic released 8; node lab/runtimes.mjs plain 4 basic rewritten.onnx 8
+  (cd lab/kernel && blood build kernel --target wasm32-unknown-unknown --emit cdylib --opt 3 -o ../../race/kernel.wasm 2>&1 | cut -c1-400 | tail -40)
+  ls -l race/kernel.wasm | cut -c1-120; for again in 1 2; do node lab/kernel/race.mjs race 1; done; node lab/kernel/race.mjs race 4
+  if [ "$(uname -m)" = x86_64 ]; then gzip -9 -c race/kernel.wasm | base64 -w 0 | fold -w 4000 | sed 's/^/DATA /'; echo; fi
+  part the network with its convolutions rewritten; models
+  for threads in 1 2 4; do for level in basic all; do for model in released single.onnx rewritten.onnx rewritten-half.onnx; do node --expose-gc lab/runtimes.mjs plain $threads $level $model; done; done; done
+  ;;
+models)
+  python -m venv ~/lab-env && ~/lab-env/bin/pip -q install onnx numpy onnxruntime onnxconverter-common 2>&1 | tail -2
+  part the network with its convolutions rewritten; models
+  for threads in 1 3; do part WebKit, $threads threads; python lab/models-page.py webkit wasm $threads 1 released single.onnx rewritten.onnx rewritten-half.onnx; done
+  export GPU_ARGS='["--enable-unsafe-webgpu", "--ignore-gpu-blocklist"]' GPU_CHANNEL=chromium
+  part Chromium with the card, eight positions a call; python lab/models-page.py chromium webgpu 1 8 released rewritten.onnx rewritten-half.onnx
+  ;;
+card)
+  part recorded answers; node lab/split.mjs 1 16x1:5 one.json
+  part the page with a card that takes 20.2 ms a call; python lab/page.py chromium desktop later card 8 6,7,chaos 6,7,classic 10,10,chaos 10,10,classic
+  export GPU_ARGS='["--enable-unsafe-webgpu", "--ignore-gpu-blocklist"]' GPU_CHANNEL=chromium
+  part the page with the card here; python lab/page.py chromium desktop later gpu 8 6,7,chaos 10,10,chaos
   ;;
 esac
 part done

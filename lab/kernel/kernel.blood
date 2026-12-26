@@ -61,3 +61,110 @@ pub fn convolve(weights: [f32], input: [f32], mut out: [f32]) {
         }
     }
 }
+
+// The same convolution with fewer multiplications (Winograd's way, two by two cells at a time): 25 tiles of 4 by 4 cells, each turned into
+// 16 numbers a channel; a product of the channels for each of the 16; and back. 59 million multiplications instead of 133.
+
+const TILES: u64 = 25
+
+/// Four cells in a line of a tile become four sums.
+@inline(always)
+fn spread(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>, d: simd<f32, 8>) -> [simd<f32, 8>; 4] {
+    [a - c, b + c, c - b, b - d]
+}
+
+/// Four sums in a line become two cells.
+@inline(always)
+fn gather(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>, d: simd<f32, 8>) -> [simd<f32, 8>; 2] {
+    [a + b + c, b - c - d]
+}
+
+@inline(always)
+fn row_of(image: [f32], at: u64) -> [simd<f32, 8>; 4] {
+    spread(
+        std.simd.f32x8.load_slice(image, at), std.simd.f32x8.load_slice(image, at + CHANNELS),
+        std.simd.f32x8.load_slice(image, at + 2 * CHANNELS), std.simd.f32x8.load_slice(image, at + 3 * CHANNELS),
+    )
+}
+
+/// `image` holds 12 by 12 cells with the border, all channels of a cell together. `tiles` gets the 16 parts, each 25 tiles of 384 channels.
+@export("divide")
+pub fn divide(image: [f32], mut tiles: [f32]) {
+    for tile in 0..TILES {
+        let first = (tile / 5 * 24 + tile % 5 * 2) * CHANNELS
+        for part in 0..CHANNELS / 8 {
+            let at = first + part * 8
+            let a = row_of(image, at)
+            let b = row_of(image, at + 12 * CHANNELS)
+            let c = row_of(image, at + 24 * CHANNELS)
+            let d = row_of(image, at + 36 * CHANNELS)
+            for across in 0..4u64 {
+                let sums = spread(a[across], b[across], c[across], d[across])
+                for down in 0..4u64 {
+                    sums[down].store_slice(mut tiles, ((down * 4 + across) * TILES + tile) * CHANNELS + part * 8)
+                }
+            }
+        }
+    }
+}
+
+/// Eight channels put out, for five tiles.
+@inline(always)
+fn five_by_eight(weights: [f32], input: [f32], mut out: [f32], channels: u64) {
+    let a = std.simd.f32x8.splat(0.0)
+    let b = std.simd.f32x8.splat(0.0)
+    let c = std.simd.f32x8.splat(0.0)
+    let d = std.simd.f32x8.splat(0.0)
+    let e = std.simd.f32x8.splat(0.0)
+    for channel in 0..CHANNELS {
+        let w = std.simd.f32x8.load_slice(weights, channel * 8)
+        a = w * std.simd.f32x8.splat(input[channel]) + a
+        b = w * std.simd.f32x8.splat(input[CHANNELS + channel]) + b
+        c = w * std.simd.f32x8.splat(input[2 * CHANNELS + channel]) + c
+        d = w * std.simd.f32x8.splat(input[3 * CHANNELS + channel]) + d
+        e = w * std.simd.f32x8.splat(input[4 * CHANNELS + channel]) + e
+    }
+    a.store_slice(mut out, channels)
+    b.store_slice(mut out, CHANNELS + channels)
+    c.store_slice(mut out, 2 * CHANNELS + channels)
+    d.store_slice(mut out, 3 * CHANNELS + channels)
+    e.store_slice(mut out, 4 * CHANNELS + channels)
+}
+
+/// `weights` has, for each of the 16 parts, 48 blocks of eight channels put out, 384 channels deep.
+@export("multiply")
+pub fn multiply(weights: [f32], tiles: [f32], mut products: [f32]) {
+    for part in 0..16u64 {
+        for five in 0..5u64 {
+            let from = (part * TILES + five * 5) * CHANNELS
+            for block in 0..CHANNELS / 8 {
+                let at = (part * CHANNELS / 8 + block) * CHANNELS * 8
+                five_by_eight(weights[at..at + CHANNELS * 8], tiles[from..from + 5 * CHANNELS], mut products[from..from + 5 * CHANNELS], block * 8)
+            }
+        }
+    }
+}
+
+/// `out` gets the 100 cells, all channels of a cell together.
+@export("unite")
+pub fn unite(products: [f32], mut out: [f32]) {
+    for tile in 0..TILES {
+        let first = (tile / 5 * 20 + tile % 5 * 2) * CHANNELS
+        for part in 0..CHANNELS / 8 {
+            let rows: [[simd<f32, 8>; 2]; 4] = [[std.simd.f32x8.splat(0.0); 2]; 4]
+            for down in 0..4u64 {
+                let at = (down * 4 * TILES + tile) * CHANNELS + part * 8
+                let step = TILES * CHANNELS
+                rows[down] = gather(
+                    std.simd.f32x8.load_slice(products, at), std.simd.f32x8.load_slice(products, at + step),
+                    std.simd.f32x8.load_slice(products, at + 2 * step), std.simd.f32x8.load_slice(products, at + 3 * step),
+                )
+            }
+            for right in 0..2u64 {
+                let cells = gather(rows[0][right], rows[1][right], rows[2][right], rows[3][right])
+                cells[0].store_slice(mut out, first + right * CHANNELS + part * 8)
+                cells[1].store_slice(mut out, first + (10 + right) * CHANNELS + part * 8)
+            }
+        }
+    }
+}
