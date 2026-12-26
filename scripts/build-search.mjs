@@ -4,8 +4,8 @@
 // source gives, which CI asks before every release.
 //
 // Needs Blood (https://blood-lang.org) of the version search/workspace.blood
-// names, as `blood` or the command in the environment variable BLOOD. The same
-// bytes come out on every system that gives it LLVM 21.1.8 (search/README.md).
+// names, as `blood` or the command in the environment variable BLOOD. The bytes
+// that count are those of Linux on x86-64 with LLVM 21.1.8 (search/README.md).
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -100,7 +100,7 @@ function main() {
     console.log(`src/search-wasm.js: ${wasm.length.toLocaleString('en')} bytes of WebAssembly`);
   } else if (readFileSync(MODULE, 'utf8') !== text) {
     console.error('src/search-wasm.js is not what search/ compiles to here. If the source changed, run npm run search:build '
-      + 'and commit the result. If it did not, this is another Blood or LLVM than the module was built with (search/README.md).');
+      + 'and commit the result. If it did not, this is another Blood, LLVM or system than the module was built with (search/README.md).');
     process.exitCode = 1;
   } else console.log('src/search-wasm.js is what search/ compiles to.');
 }

@@ -73,7 +73,7 @@ fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
 }
 
 test "drops, turns, lines and wins are those of a plain grid" (seed: u64) {
-    let sizes: [(u64, u64, u64); 9] = [(6, 7, 4), (7, 6, 4), (4, 4, 3), (5, 9, 3), (10, 10, 5), (4, 10, 4), (9, 9, 4), (3, 3, 2), (8, 8, 6)]
+    let sizes: [(u64, u64, u64); 10] = [(6, 7, 4), (5, 8, 4), (4, 4, 3), (5, 9, 3), (10, 10, 5), (4, 10, 4), (9, 9, 4), (3, 3, 2), (8, 8, 6), (5, 7, 5)]
     let dice = Dice { state: seed * 1_000_003 + 17 }
     for size in sizes {
         let r = Rules.new(size.0, size.1, size.2)
@@ -101,7 +101,7 @@ test "drops, turns, lines and wins are those of a plain grid" (seed: u64) {
                 }
             }
             assert_same(r, board, m)
-            for who in 0..2u64 { assert r.has_line(board, who) == m.has_line(who, size.2) }
+            for who in 0..2u64 { assert r.have_lines(board)[who] == m.has_line(who, size.2) }
             assert r.is_full(board) == (m.columns.fold(0u64) { sum, stack => sum + stack.len() } == size.0 * size.1)
         }
     }
@@ -117,11 +117,10 @@ test "a mirrored key is the key of the mirrored board" (seed: u64) {
         let column = dice.roll(10)
         let cell = r.landing(board).and(r.shape(board).columns[column])
         if cell.is_empty() { continue }
-        assert r.column_of(board, cell) == column
         board = board.with(cell, ply % 2)
         mirror = mirror.with(r.landing(mirror).and(r.shape(mirror).columns[9 - column]), ply % 2)
         let key = r.key(Position { board, player: ply % 2 })
-        assert r.mirrored(board, key) == r.key(Position { board: mirror, player: ply % 2 })
-        assert r.mirrored(board, r.mirrored(board, key)) == key
+        assert r.mirrored(board.lie(), key) == r.key(Position { board: mirror, player: ply % 2 })
+        assert r.mirrored(board.lie(), r.mirrored(board.lie(), key)) == key
     }
 }
