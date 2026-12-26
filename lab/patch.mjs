@@ -3,6 +3,7 @@
 // the folder given (a copy of the repository).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { orderedSource } from './order-patch.mjs';
 
 const [mode, folder = '.'] = process.argv.slice(2);
 const file = join(folder, 'scripts/perfect-classic-policy.mjs');
@@ -18,4 +19,6 @@ if (mode === 'hook') {
   let text = once(source, 'const exact = createExactSolver(geometry, {', 'const exact = createPageSolver(geometry, {');
   text = once(text, "import { isEntryPoint } from './entry-point.mjs';", "import { isEntryPoint } from './entry-point.mjs';\nimport { createPageSolver } from '../lab/page-solver.mjs';");
   writeFileSync(file, text);
-} else throw new Error('hook or page');
+} else if (mode === 'learn' || mode === 'threats') {
+  writeFileSync(file, orderedSource(source, mode));
+} else throw new Error('hook, page, learn or threats');
