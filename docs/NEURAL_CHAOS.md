@@ -563,8 +563,8 @@ the `.onnx`, or `NEURAL_MODEL_DOWNLOAD=1`) and takes about four minutes on
 three WebAssembly threads; `NEURAL_STRENGTH_THREADS` sets the count, which
 is otherwise up to four. CI runs it as the `neural-strength` job, and Pages
 waits for it. `node scripts/neural-strength-positions.mjs` regenerates the
-positions, the same file every time, in about a quarter of an hour on one
-core, and `npm test` re-proves the cheapest 35 of them; new positions need
+positions, the same file every time, in under a minute on one core, and
+`npm test` re-proves the cheapest 35 of them; new positions need
 the numbers above measured again and written into the test's `CALIBRATED`.
 
 

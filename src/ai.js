@@ -1,7 +1,9 @@
 import { chooseBitboardMove, isBitboardPosition } from './bitboard.js';
 import { CHAOS_CELL_LIMIT, solveChaosPosition } from './chaos-solver.js';
 import { evaluateBoard } from './board-evaluation.js';
-import { integerOption, now, reportProgress } from './classic-solver.js';
+import {
+  integerOption, isExactClassicPosition, now, reportProgress, solveClassicPosition,
+} from './classic-solver.js';
 import { actionFromNumber, actionNumber, runSearch } from './search-kernel.js';
 
 import {
@@ -24,11 +26,6 @@ const MATE_SCORE = 10_000_000;
 const CHAOS_EXACT_EMPTY_THRESHOLD = 6;
 const CHAOS_EXACT_MAXIMUM_STATES = 250_000;
 
-// While fewer pieces are placed, Brutal looks only four drops deep in Chaos.
-// Its first moves then take a tenth of the time, which counts on a phone, and
-// in whole simulated rounds that cost it nothing. Five drops did worse.
-const CHAOS_OPENING_PIECES = 5;
-
 const DIFFICULTY = Object.freeze({
   medium: {
     maximumDepth: 6,
@@ -43,9 +40,22 @@ const DIFFICULTY = Object.freeze({
     quiescenceDepth: 3,
   },
   brutal: {
-    maximumDepth: 12,
-    chaosOpeningDepth: 4,
+    // On classic boards it looks eight drops ahead, and then one more at a
+    // time while it has looked at fewer positions than its budget.
+    maximumDepth: 8,
+    positionBudget: 1_000_000,
+    // With no more empty cells than this, on boards of up to 7×7 cells, it
+    // looks ahead with a small budget and then solves the position, unless
+    // that takes more positions than the limit.
+    exactThreshold: 34,
+    exactBudget: 100_000,
+    exactLimit: 4_000_000,
+    // In Chaos it looks six drops ahead, and then one more at a time until the
+    // positions it has looked at hold this many cells: 285,714 positions on
+    // 6×7, as many on smaller boards, where each takes about as long, and fewer
+    // on larger ones, where each takes longer.
     chaosMaximumDepth: 6,
+    chaosCellBudget: 12_000_000,
     chaosTransformBudget: 2,
     quiescenceDepth: 4,
   },
@@ -293,26 +303,45 @@ function searchResult([action, score, depth, nodes, tableHits, verified], start)
 /** Runs a bounded search of search/, which tries the move of a quick look
  * first, reports each depth it finishes, and keeps a move that lets the
  * opponent win at once from being played while there is a safe one. */
-function boundedSearch(name, position, aiPlayer, settings, options, start, occurrences) {
+function boundedSearch(name, position, aiPlayer, settings, budget, options, start, occurrences) {
   const { maximumDepth } = settings;
   const first = actionNumber(chooseEasy(position, () => 0.5));
-  const found = runSearch(name, position, aiPlayer, [...Object.values(settings), first], {
+  const found = runSearch(name, position, aiPlayer, [...Object.values(settings), first, budget ?? 0], {
     occurrences,
-    onProgress: (report) => reportProgress(options.onIteration, { ...searchResult(report, start), maximumDepth }),
+    onProgress(report) {
+      const result = searchResult(report, start);
+      // With a budget the positions tell how far it is, not the depth.
+      const fraction = budget > 0 ? { fraction: Math.min(1, result.nodes / budget) } : null;
+      reportProgress(options.onIteration, { ...result, maximumDepth, ...fraction });
+    },
   });
   return enforceTacticalSafety(position, searchResult(found, start));
 }
 
+/**
+ * Looks ahead, and near the end of a round Brutal solves the position. Solving
+ * tells won, drawn and lost apart and no more. Looking ahead finds the quick
+ * win and the long resistance, so its move stands unless another is worth more.
+ */
 function chooseClassicMove(position, options, defaults, aiPlayer, start) {
   const { board } = position;
   const cells = board.length * board[0].length;
-  return boundedSearch('search_classic', position, aiPlayer, {
+  const empty = emptyCellCount(board);
+  // A depth the caller asks for is all that is searched.
+  const budget = options.maximumDepth === undefined ? defaults.positionBudget : 0;
+  const solves = budget > 0 && empty <= defaults.exactThreshold
+    && aiPlayer === position.currentPlayer && isExactClassicPosition(position);
+  const ahead = boundedSearch('search_classic', position, aiPlayer, {
     maximumDepth: Math.min(
-      emptyCellCount(board),
+      empty,
       integerOption(options.maximumDepth, defaults.maximumDepth, 1, cells, 'Maximum search depth'),
     ),
     quiescenceDepth: integerOption(options.quiescenceDepth, defaults.quiescenceDepth, 0, cells, 'Quiescence depth'),
-  }, options, start);
+  }, solves ? defaults.exactBudget : budget, options, start);
+  if (!solves || Math.abs(ahead.score) >= MATE_SCORE / 2) return ahead;
+  return solveClassicPosition(position, {
+    aiPlayer, ahead, maximumNodes: defaults.exactLimit, tableBits: 20, onIteration: options.onIteration,
+  });
 }
 
 function emptyCellCount(board) {
@@ -558,11 +587,14 @@ function searchMove(position, options = {}) {
   const pieces = boardPieceCount(position.board);
   const maximumDepth = integerOption(
     options.maximumDepth,
-    (pieces < CHAOS_OPENING_PIECES && defaults.chaosOpeningDepth) || defaults.chaosMaximumDepth,
+    defaults.chaosMaximumDepth,
     1,
     boardCells,
     'Maximum search depth',
   );
+  // A depth the caller asks for is all that is searched.
+  const budget = options.maximumDepth === undefined
+    ? Math.floor((defaults.chaosCellBudget ?? 0) / Math.max(boardCells, 42)) : 0;
   return boundedSearch('search_chaos', position, aiPlayer, {
     maximumDepth,
     transformBudget: integerOption(
@@ -574,5 +606,5 @@ function searchMove(position, options = {}) {
     ),
     quiescenceDepth: integerOption(options.quiescenceDepth, defaults.quiescenceDepth, 0, boardCells, 'Quiescence depth'),
     useTable: Number(booleanSearchOption(options.useChaosTranspositionTable, true, 'Chaos transposition-table option')),
-  }, options, start, recurringPositions(position, pieces));
+  }, budget, options, start, recurringPositions(position, pieces));
 }

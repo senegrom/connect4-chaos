@@ -1,6 +1,6 @@
 import { boardToClassicBitboard } from './classic-geometry.js';
 import { ACTION_DROP, EMPTY, RED, YELLOW } from './engine.js';
-import { runSearch } from './search-kernel.js';
+import { actionNumber, runSearch } from './search-kernel.js';
 
 export const CLASSIC_WIN = 1;
 export const CLASSIC_DRAW = 0;
@@ -112,6 +112,12 @@ function defaultTableBits(cellCount) {
   return 23;
 }
 
+/**
+ * The best move, and whether it wins, draws or loses. `options.ahead` is what
+ * looking ahead has found: its move is tried first, so it is played unless
+ * another one is better, and past the node limit unless it is known to lose.
+ * Without it, passing the limit is an error.
+ */
 export function solveClassicPosition(position, options = {}) {
   const encoded = boardToClassicBitboard(
     position?.board,
@@ -158,13 +164,14 @@ export function solveClassicPosition(position, options = {}) {
     Number.MAX_SAFE_INTEGER,
     'Exact classic node limit',
   );
+  const { ahead } = options;
   const initial = {
-    action: null,
+    action: ahead?.action ?? null,
     value: null,
     score: 0,
     depth: encoded.geometry.cellCount - encoded.moves,
-    nodes: 0,
-    elapsedMs: 0,
+    nodes: ahead?.nodes ?? 0,
+    elapsedMs: ahead?.elapsedMs ?? 0,
     solved: false,
     solver: 'classic-exact',
     rows: encoded.geometry.rows,
@@ -172,14 +179,18 @@ export function solveClassicPosition(position, options = {}) {
     connect: encoded.geometry.connect,
   };
   reportProgress(options.onIteration, initial);
+  const work = (visited) => ({ nodes: initial.nodes + visited, elapsedMs: initial.elapsedMs + now() - start });
 
   // The limit goes as two halves of 32 bits; a negative high one is none.
   const limit = maximumNodes === Infinity ? [0, -1] : [maximumNodes | 0, Math.floor(maximumNodes / 2 ** 32)];
-  const [status, column, value, nodes, tableHits] = runSearch('solve_classic', position, aiPlayer, [tableBits, ...limit], {
+  const settings = [tableBits, ...limit, actionNumber(ahead?.action)];
+  const [status, column, value, nodes, tableHits] = runSearch('solve_classic', position, aiPlayer, settings, {
     onProgress: ([, , , visited, hits]) => reportProgress(options.onIteration, {
-      ...initial, nodes: visited, elapsedMs: now() - start, tableHits: hits,
+      ...initial, ...work(visited), tableHits: hits,
     }),
   });
+  const action = column < 0 ? null : { type: ACTION_DROP, column };
+  if (status === SOLVER_LIMIT && ahead) return { ...ahead, action, ...work(nodes) };
   if (status === SOLVER_LIMIT) {
     const error = new RangeError(`Exact classic search exceeded the ${maximumNodes.toLocaleString()}-node safety limit.`);
     error.code = 'CLASSIC_EXACT_NODE_LIMIT';
@@ -188,11 +199,10 @@ export function solveClassicPosition(position, options = {}) {
   }
   const result = {
     ...initial,
-    action: column < 0 ? null : { type: ACTION_DROP, column },
+    action,
     value,
     score: value === CLASSIC_DRAW ? 0 : value * (MATE_SCORE - encoded.moves),
-    nodes,
-    elapsedMs: now() - start,
+    ...work(nodes),
     tableHits,
     solved: true,
   };

@@ -3,9 +3,10 @@ import test from 'node:test';
 
 import { answer, readCases } from '../scripts/search-numbers.mjs';
 
-// The answers were recorded from the JavaScript search that search/ replaced:
-// its moves, scores, depths, positions and table hits. A faster search passes,
-// one that plays differently does not (search/README.md).
+// Moves, scores, depths, positions and table hits, as they were recorded: from
+// the JavaScript search that search/ replaced, and, when Brutal began to look
+// further, its answers and the exact classic solver's counts again. A faster
+// search passes, one that plays differently does not (search/README.md).
 const cases = readCases();
 const kinds = Map.groupBy(cases, ({ exact, chaos, board, connect, options }) => {
   if (exact) return 'the exact classic solver';

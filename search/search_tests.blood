@@ -20,16 +20,57 @@ test "both searches win at once, and block what would lose at once" {
     for player in 0..2u64 {
         let (r, at) = position(6, 7, 4, player, cells)
         let search = Classic.new(move r, player, 2)
-        let found = search.run(at, 0, 4) { _ => {} }
+        let found = search.run(at, 0, 4, 0) { _ => {} }
         assert found.action == 4
         assert (found.score == MATE) == (player == RED)
 
         let (rules, start) = position(6, 7, 4, player, cells)
-        let chaos = Chaos.new(move rules, player, Limits { depth: 3, turns: 1, quiescence: 2, table: true }, [])
+        let chaos = Chaos.new(move rules, player, Limits { depth: 3, budget: 0, turns: 1, quiescence: 2, table: true }, [])
         let best = chaos.run(start, 0, 42) { _ => {} }
         assert best.action == 4
         assert (best.score == MATE) == (player == RED)
     }
+}
+
+test "a Chaos search goes on within its budget" {
+    let cells: [i32; 42] = [0; 42]
+    let depths: Vec<i32> = []
+    for budget in [0u64, 5_000, 50_000] {
+        let (rules, start) = position(6, 7, 4, RED, cells)
+        let chaos = Chaos.new(move rules, RED, Limits { depth: 2, budget, turns: 2, quiescence: 4, table: true }, [])
+        let last: i32 = 0
+        let best = chaos.run(start, 3, 42) { found => last = found.depth }
+        assert best.depth == last
+        assert budget == 0 || best.nodes >= budget && best.nodes < 10 * budget + 1_000
+        depths.push(best.depth)
+    }
+    assert depths[0] <= 3 && depths[0] < depths[1] && depths[1] < depths[2]
+}
+
+test "a depth that takes too many positions is broken off and does not count" {
+    let empty: [i32; 64] = [0; 64]
+    let (r, at) = position(8, 8, 4, RED, empty)
+    let search = Classic.new(move r, RED, 4)
+    let found = search.run(at, 3, 12, 1_000) { _ => {} }
+    assert found.nodes >= 4_000 && found.nodes < 4_200 && found.depth < 12
+
+    let (rules, start) = position(8, 8, 4, RED, empty)
+    let same = Classic.new(move rules, RED, 4)
+    let last = same.run(start, 3, found.depth, 0) { _ => {} }
+    assert last.action == found.action && last.score == found.score && last.nodes < 4_000
+}
+
+test "a Chaos depth that takes ten budgets is broken off and does not count" {
+    let empty: [i32; 42] = [0; 42]
+    let (r, at) = position(6, 7, 4, RED, empty)
+    let search = Chaos.new(move r, RED, Limits { depth: 6, budget: 1_000, turns: 2, quiescence: 4, table: true }, [])
+    let found = search.run(at, 3, 42) { _ => {} }
+    assert found.nodes >= 10_000 && found.nodes < 10_200 && found.depth < 6
+
+    let (rules, start) = position(6, 7, 4, RED, empty)
+    let same = Chaos.new(move rules, RED, Limits { depth: found.depth, budget: 0, turns: 2, quiescence: 4, table: true }, [])
+    let last = same.run(start, 3, 42) { _ => {} }
+    assert last.action == found.action && last.score == found.score && last.nodes < 10_000
 }
 
 test "the table keeps the deeper search and starts afresh when it is full" {
@@ -49,4 +90,43 @@ test "the table keeps the deeper search and starts afresh when it is full" {
     for i in 1..350_001u64 { assert table.find(Cells { low: i }, 0) is .Some(_) }
     table.store(Entry { key: Cells { high: 1 }, ..entry })
     assert table.count == 1 && table.find(entry.key, 0) is .None
+}
+
+/// The answer, and the positions it took.
+fn solve_late(at: Stones, limit: u64, favourite: u64) -> (Choice, u64) {
+    let search = Exact.new(Grid.new(6, 7, 4), limit, true)
+    let best = search.run(at, 12, favourite) { _ => {} }
+    (best, search.nodes)
+}
+
+test "the exact search plays its favourite among equals, and has a drop to give at its limit" (seed: u64) {
+    let dice = Dice { state: seed * 31 + 5 }
+    let g = Grid.new(6, 7, 4)
+    // Ten cells before the end of a round of safe drops.
+    let at = Stones { own: 0, all: 0 }
+    let safe = g.landing(0)
+    while safe == 0 || at.all.popcount() < 32 {
+        let cell = safe & g.ranked[1 + dice.roll(7)]
+        if safe == 0 {
+            at = Stones { own: 0, all: 0 }
+        } else if cell != 0 {
+            at = Stones { own: at.own ^ at.all, all: at.all | cell }
+        }
+        safe = Grid.safe(g.landing(at.all), g.lines(at.own ^ at.all))
+    }
+
+    let (best, _) = solve_late(at, 1_000_000, NO_ACTION)
+    for col in 0..7u64 {
+        let cell = safe & g.ranked[Grid.rank(col, 7)]
+        if cell == 0 { continue }
+        let next = Stones { own: at.own ^ at.all, all: at.all | cell }
+        let (theirs, _) = solve_late(next, 1_000_000, NO_ACTION)
+        let (found, nodes) = solve_late(at, 1_000_000, col)
+        assert found.score == best.score && (found.action == col) == (-theirs.score == best.score)
+        let (blind, _) = solve_late(at, 0, col)
+        assert blind.action == col
+        // One position before the end, it has given up its favourite if that is lost, and only then.
+        let (short, _) = solve_late(at, nodes - 1, col)
+        assert best.score < 0 || (short.action == col) == (theirs.score <= 0)
+    }
 }

@@ -108,18 +108,21 @@ test('late positions are searched all the way to a proven terminal result', () =
     [0, RED, YELLOW, YELLOW, YELLOW, RED, YELLOW],
     [YELLOW, RED, RED, RED, YELLOW, RED, YELLOW],
   ];
-  const result = chooseBitboardMove(position(board, RED), {
-    difficulty: 'brutal',
-    exactThreshold: 8,
-    onIteration() {
-      throw new Error('telemetry must not affect an exact result');
-    },
-  });
-  assert.equal(result.solver, 'bitboard-exact');
-  assert.equal(result.solved, true);
-  assert.ok(result.depth <= 8);
-  assert.ok(result.score > 0);
-  assert.deepEqual(result.action, { type: ACTION_DROP, column: 3 });
+  // Brutal looks ahead first, and eight drops are the whole rest of the round.
+  for (const [difficulty, solver] of [['hard', 'bitboard-exact'], ['brutal', 'bitboard']]) {
+    const result = chooseBitboardMove(position(board, RED), {
+      difficulty,
+      exactThreshold: 8,
+      onIteration() {
+        throw new Error('telemetry must not affect an exact result');
+      },
+    });
+    assert.equal(result.solver, solver);
+    assert.equal(result.solved, true);
+    assert.ok(result.depth <= 8);
+    assert.ok(result.score > 0);
+    assert.deepEqual(result.action, { type: ACTION_DROP, column: 3 });
+  }
 });
 
 test('completed-depth progress is monotone and finishes at the returned depth', () => {
@@ -492,4 +495,20 @@ test('injected exact records are validated before use', () => {
       /wrong position key|invalid exact data/,
     );
   }
+});
+
+test('while Brutal solves, its reports carry the move it would play now, and it stops at its limit', () => {
+  // The first position after the opening book, and one of the hardest there.
+  const board = emptyBoard();
+  [1, 2, 2, 2, 2, 1, 4, 4, 0].forEach((column, ply) => drop(board, column, ply % 2 === 0 ? RED : YELLOW));
+  const updates = [];
+  const result = chooseBitboardMove(position(board, YELLOW), { difficulty: 'brutal', onIteration(update) { updates.push(update); } });
+  const ahead = updates.findLast(({ solver }) => solver === 'bitboard');
+  const solving = updates.filter(({ solver }) => solver === 'bitboard-exact');
+  assert.equal(ahead.depth, 16);
+  assert.ok(solving.length > 100, `${solving.length} reports`);
+  // The page offers Move now only while a report names a move.
+  for (const update of solving) assert.deepEqual([update.action, update.solved], [ahead.action, false]);
+  assert.ok(updates.every(({ nodes }, index) => index === 0 || nodes >= updates[index - 1].nodes));
+  assert.deepEqual([result.solver, result.solved, result.nodes], ['bitboard', false, ahead.nodes + 10_000_001]);
 });

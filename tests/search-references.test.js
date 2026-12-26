@@ -160,3 +160,49 @@ test('three and four drops that win at once weigh as much as on the page', () =>
     }
   }
 });
+
+test('once Brutal solves classic rounds, its moves keep what the position is worth', () => {
+  const roll = dice(11);
+  const value = (position) => classicSolver.solveClassicPosition(position).value;
+  const kinds = [[4, 4, 4, 14], [5, 4, 4, 16], [5, 5, 4, 18], [6, 5, 4, 18], [4, 7, 4, 18], [7, 6, 4, 18], [6, 7, 4, 18], [7, 7, 5, 16]];
+  const outcomes = new Set();
+  for (let i = 0; i < 40; i += 1) {
+    const [rows, cols, connect, empty] = kinds[i % kinds.length];
+    const position = endgame(roll, [rows, cols, connect], false, empty);
+    const { action } = chooseMove(position, { difficulty: 'brutal' });
+    const next = applyAction(position.board, action, position.currentPlayer);
+    const { status } = resolveActionOutcome(next.board, connect, position.currentPlayer, 'drop', next);
+    const kept = status === 'won' ? 1 : status === 'draw' ? 0
+      : 0 - value({ ...position, board: next.board, currentPlayer: otherPlayer(position.currentPlayer) });
+    const worth = value(position);
+    outcomes.add(worth);
+    assert.equal(kept, worth, JSON.stringify({ position, action }));
+  }
+  assert.equal(outcomes.size, 3, 'won, drawn and lost positions');
+});
+
+test('at its limit the solver has given up the drop looking ahead preferred if that is lost, and only then', () => {
+  const roll = dice(12);
+  const value = (position) => classicSolver.solveClassicPosition(position).value;
+  let kept = 0, givenUp = 0;
+  for (let i = 0; i < 24; i += 1) {
+    const position = endgame(roll, [[5, 5, 4], [6, 5, 4], [6, 6, 5]][i % 3], false, 13);
+    const { board, connect, currentPlayer } = position;
+    if (value(position) < 0 || immediateWinningActions(board, currentPlayer, connect, false).length) continue;
+    for (const action of legalActions(board, false)) {
+      const next = { ...position, board: applyAction(board, action, currentPlayer).board, currentPlayer: otherPlayer(currentPlayer) };
+      if (immediateWinningActions(next.board, next.currentPlayer, connect, false).length) continue;
+      const ahead = { action, score: 0, depth: 1, nodes: 5, elapsedMs: 0, tableHits: 0 };
+      const told = [];
+      const { nodes } = solveClassicPosition(position, { ahead, onIteration: (report) => report.solved || told.push(report.action) });
+      // The page offers Move now only while a report names a move.
+      assert.deepEqual(told, told.map(() => action));
+      const short = solveClassicPosition(position, { ahead, maximumNodes: nodes - 6 });
+      assert.deepEqual([short.solved, short.nodes], [undefined, nodes], JSON.stringify({ position, action }));
+      const lost = value(next) === 1;
+      assert.equal(short.action.column === action.column, !lost, JSON.stringify({ position, action, played: short.action }));
+      if (lost) givenUp += 1; else kept += 1;
+    }
+  }
+  assert.ok(kept > 10 && givenUp > 3, `${kept} kept, ${givenUp} given up`);
+});

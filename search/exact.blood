@@ -124,16 +124,21 @@ fn Exact.known(s: Exact, at: u64, key: u64) -> u64 {
     if entry >> 4u64 == key { entry } else { key << 4u64 | NOTHING_KNOWN }
 }
 
-/// The outcome for the player to move: whether they can win, and if not, whether they can draw.
-fn Exact.solve(mut s: Exact, own: u64, all: u64, threats: u64, report: Exact -> ()) -> i32 fails { LimitPassed } {
+/// The outcome for the player to move: whether they can win, and if not, whether they can draw. If the opponent has another
+/// drop that draws, only the second question matters.
+fn Exact.solve(mut s: Exact, own: u64, all: u64, threats: u64, drawn: bool, report: Exact -> ()) -> i32 fails { LimitPassed } {
     if s.standard && all == s.grid.cells { return 0 }
-    let score = s.search(own, all, threats, 0, report)?
-    if score != 0 { return score }
+    if !drawn {
+        let score = s.search(own, all, threats, 0, report)?
+        if score != 0 { return score }
+    }
     s.search(own, all, threats, -1, report)?
 }
 
-/// The best move of a round that is not over, and the outcome.
-pub fn Exact.run(mut s: Exact, stones: Stones, table_bits: u64, report: Exact -> ()) -> Choice fails { LimitPassed } {
+/// The best move of a round that is not over, and the outcome. The first of equal ones counts, and `favourite` is tried
+/// before the others. When the limit is passed, it is the drop that draws, if one was found, or else the one that was
+/// being looked at: those before it lose.
+pub fn Exact.run(mut s: Exact, stones: Stones, table_bits: u64, favourite: u64, report: Exact -> ()) -> Choice {
     let landing = s.grid.landing(stones.all)
     let wins = landing & s.grid.lines(stones.own)
     if wins != 0 { return Choice { action: s.grid.first(wins), score: 1 } }
@@ -143,12 +148,15 @@ pub fn Exact.run(mut s: Exact, stones: Stones, table_bits: u64, report: Exact ->
     // Only now, as clearing a large table takes longer than all of the above.
     s.table = Vec.filled(1u64 << table_bits, 0)
     let tries = s.tries(stones.own, stones.all, safe)
+    if favourite != NO_ACTION { tries.prefer(Grid.rank(favourite, s.grid.cols)) }
     let best = Choice { action: NO_ACTION, score: -2 }
     while tries.first() != 0 && best.score < 1 {
         let rank = tries.first()
         let cell = safe & s.grid.ranked[rank]
-        let outcome = -s.solve(stones.own ^ stones.all, stones.all | cell, tries.lines[rank], report)?
-        if outcome > best.score { best = Choice { action: s.grid.first(cell), score: outcome } }
+        let theirs = s.solve(stones.own ^ stones.all, stones.all | cell, tries.lines[rank], best.score == 0, report) catch {
+            LimitPassed {} => return if best.score == 0 { best } else { Choice { action: s.grid.first(cell), score: 0 } }
+        }
+        if -theirs > best.score { best = Choice { action: s.grid.first(cell), score: -theirs } }
         tries.next()
     }
     best

@@ -1,4 +1,4 @@
-import { integerOption, now, pieceCounts, reportProgress } from './classic-solver.js';
+import { SOLVER_LIMIT, integerOption, now, pieceCounts, reportProgress } from './classic-solver.js';
 import { ACTION_DROP, EMPTY } from './engine.js';
 import { runSearch } from './search-kernel.js';
 
@@ -25,7 +25,10 @@ export const PERFECT_STRATEGY_HANDOFF = 24;
 const DIFFICULTY = Object.freeze({
   medium: { depth: 10, exactThreshold: 16, tableBits: 16 },
   hard: { depth: 14, exactThreshold: 20, tableBits: 18 },
-  brutal: { depth: 16, exactThreshold: 24, tableBits: 20 },
+  // Brutal looks ahead first, which finds the quickest win and the longest
+  // resistance. What that leaves open it solves, from the end of the book on,
+  // and gives up after so many positions.
+  brutal: { depth: 16, exactThreshold: 33, exactLimit: 10_000_000, tableBits: 20 },
   perfect: { depth: 16, exactThreshold: PERFECT_STRATEGY_HANDOFF, tableBits: 20 },
 });
 
@@ -205,25 +208,30 @@ export function isBitboardPosition(position) {
   );
 }
 
-function chooseExactOutcomeMove(position, bitboard, options, config, aiPlayer, start) {
+/** Solves the position. `ahead` is what looking ahead has found: its move is
+ * tried first, so it is played unless another one is better, and at the limit
+ * unless it is known to lose. The reports carry it for Move now on the page. */
+function chooseExactOutcomeMove(position, bitboard, options, config, aiPlayer, start, ahead = null) {
   const remaining = CELL_COUNT - bitboard.moves;
+  const before = ahead?.nodes ?? 0;
   reportProgress(options.onIteration, {
-    action: null,
+    action: ahead?.action ?? null,
     score: 0,
     depth: remaining,
-    nodes: 0,
-    elapsedMs: 0,
+    nodes: before,
+    elapsedMs: now() - start,
     solved: false,
     solver: 'bitboard-exact',
   });
 
   const tableBits = validTableBits(options.exactTableBits ?? config.tableBits);
-  const [, column, outcome, nodes, tableHits] = runSearch('solve_standard', position, aiPlayer, [tableBits], {
+  const settings = [tableBits, config.exactLimit ?? -1, ahead?.action.column ?? -1];
+  const [state, column, outcome, nodes, tableHits] = runSearch('solve_standard', position, aiPlayer, settings, {
     onProgress: ([, , , visited, hits]) => reportProgress(options.onIteration, {
-      action: null,
+      action: ahead?.action ?? null,
       score: 0,
       depth: remaining,
-      nodes: visited,
+      nodes: before + visited,
       elapsedMs: now() - start,
       tableHits: hits,
       solved: false,
@@ -231,12 +239,15 @@ function chooseExactOutcomeMove(position, bitboard, options, config, aiPlayer, s
     }),
   });
   const action = column < 0 ? null : { type: ACTION_DROP, column };
+  if (state === SOLVER_LIMIT) {
+    return { ...ahead, action, nodes: before + nodes, elapsedMs: now() - start };
+  }
   const aiOutcome = position.currentPlayer === aiPlayer ? outcome : -outcome;
   const progress = {
     action,
     score: aiOutcome === 0 ? 0 : aiOutcome * (MATE_SCORE - bitboard.moves),
     depth: remaining,
-    nodes,
+    nodes: before + nodes,
     elapsedMs: now() - start,
     tableHits,
     solved: true,
@@ -334,7 +345,8 @@ export function chooseBitboardMove(position, options = {}) {
     if (bookResult) return bookResult;
   }
 
-  if (!hasDepthOverride && remaining <= exactThreshold) {
+  const solves = !hasDepthOverride && remaining <= exactThreshold;
+  if (solves && !config.exactLimit) {
     return chooseExactOutcomeMove(position, bitboard, options, config, aiPlayer, start);
   }
 
@@ -357,7 +369,10 @@ export function chooseBitboardMove(position, options = {}) {
     solver: 'bitboard',
   });
   const tableBits = validTableBits(options.tableBits ?? config.tableBits);
-  return result(runSearch('search_standard', position, aiPlayer, [tableBits, targetDepth], {
+  const ahead = result(runSearch('search_standard', position, aiPlayer, [tableBits, targetDepth], {
     onProgress: (numbers) => reportProgress(options.onIteration, result(numbers)),
   }));
+  return solves && !ahead.solved
+    ? chooseExactOutcomeMove(position, bitboard, options, config, aiPlayer, start, ahead)
+    : ahead;
 }

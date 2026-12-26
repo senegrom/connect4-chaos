@@ -1071,6 +1071,8 @@ function renderSearchInfo() {
     elements.searchInfo.textContent = neuralInfo;
   } else if (search) {
     const details = [];
+    // Move now can cut an exact solve short.
+    const exactSolve = (name) => (search.solved || state.aiThinking ? name : 'Exact solve, cut short');
     if (search.solver === 'perfect-strategy') {
       details.push('Perfect strategy', 'Game-theoretically exact');
       if (search.strategyEntryCount) {
@@ -1105,7 +1107,7 @@ function renderSearchInfo() {
         details.push(`${numberFormatter.format(search.strategyEntryCount)} verified decisions`);
       }
     } else if (search.solver === 'classic-exact') {
-      details.push('Exact classic solve', `${numberFormatter.format(search.depth)} cells left`);
+      details.push(exactSolve('Exact classic solve'), `${numberFormatter.format(search.depth)} cells left`);
       if (search.nodes > 0) details.push(`${numberFormatter.format(search.nodes)} positions`);
     } else if (search.solver === 'terminal') {
       details.push('Immediate result');
@@ -1123,7 +1125,7 @@ function renderSearchInfo() {
     } else {
       const seconds = search.elapsedMs / 1_000;
       const rate = search.elapsedMs > 0 ? Math.round(search.nodes / seconds) : 0;
-      if (search.solver === 'bitboard-exact') details.push('Exact terminal solve');
+      if (search.solver === 'bitboard-exact') details.push(exactSolve('Exact terminal solve'));
       else if (search.solver === 'chaos-bounded-proof' || search.solver === 'chaos-search+bounded-proof') {
         details.push(search.solved ? 'Bounded Chaos proof, solved' : 'Bounded Chaos proof');
       } else if (search.solver === 'bitboard') details.push(search.solved ? 'Bitboard solved' : 'Bitboard');

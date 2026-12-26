@@ -71,18 +71,26 @@ pub fn Grid.read(g: Grid, cells: [i32], player: u64) -> Stones {
 @overflow(wrap)
 pub fn Grid.landing(g: Grid, all: u64) -> u64 { all + g.bottoms & g.cells }
 
-/// The cells, taken or not, that give a line to the player of these pieces: `before` pieces of the line come before the
-/// cell and the others after it.
-@overflow(wrap)
+/// The cells, taken or not, that give a line to the player of these pieces.
 pub fn Grid.lines(g: Grid, pieces: u64) -> u64 {
+    // With the five in the code, the compiler unrolls the loops.
+    let found = if g.connect == 5 { Grid.lines_by(pieces, g.stride, 5) } else { Grid.lines_by(pieces, g.stride, g.connect) }
+    found & g.cells
+}
+
+/// Some pieces of the line come before the cell and the others after it: before[n] are the cells right behind n pieces.
+@inline(always)
+@overflow(wrap)
+fn Grid.lines_by(pieces: u64, stride: u64, connect: u64) -> u64 {
     let found: u64 = 0
-    for step in [1u64, g.stride - 1, g.stride, g.stride + 1] {
-        for before in 0..g.connect {
-            let line = g.cells
-            for n in 1..=before { line &= pieces << n * step }
-            for n in 1..g.connect - before { line &= pieces >> n * step }
-            found |= line
+    for step in [1u64, stride - 1, stride, stride + 1] {
+        let before: [u64; 7] = [~0u64; 7]
+        let after: [u64; 7] = [~0u64; 7]
+        for n in 1..connect {
+            before[n] = (before[n - 1] & pieces) << step
+            after[n] = (after[n - 1] & pieces) >> step
         }
+        for n in 0..connect { found |= before[n] & after[connect - 1 - n] }
     }
     found
 }
@@ -167,6 +175,12 @@ pub fn Tries.add(mut t: Tries, weight: i64, lines: u64) {
     t.weights[rank] = weight
     t.lines[rank] = lines
     t.most = Tries.greater(t.most, weight)
+}
+
+/// Puts one of the drops before all others.
+pub fn Tries.prefer(mut t: Tries, rank: u64) {
+    assert t.weights[rank] != NO_DROP
+    t.add(std.i64.MAX & ~7i64 | rank.to_i64(), t.lines[rank])
 }
 
 /// The rank of the drop with the greatest weight, 0 if there is none left.

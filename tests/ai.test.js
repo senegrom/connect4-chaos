@@ -338,7 +338,8 @@ test('the generic classic search\'s safety net replaces a chosen drop that lets 
   });
   // A copy: an object ai.js builds here comes from the vm's own Object, and
   // deepEqual rejects that even with the same fields.
-  const played = (difficulty) => ({ ...ai.chooseMove(position(board), { difficulty }).action });
+  // With a depth of its own to search, Brutal does not solve the position too.
+  const played = (difficulty) => ({ ...ai.chooseMove(position(board), { difficulty, maximumDepth: 4 }).action });
   for (const difficulty of ['medium', 'hard', 'brutal']) {
     assert.deepEqual(played(difficulty), { type: ACTION_DROP, column: 2 }, difficulty);
   }
@@ -424,17 +425,26 @@ test('searched chaos positions still return a legal action without mutation', ()
   assert.deepEqual(board, before);
 });
 
-test('Brutal looks four drops deep in Chaos while fewer than five pieces are placed, and six after', () => {
-  const depths = (difficulty, bottom) => {
-    const board = emptyBoard();
-    board[5] = bottom;
+test('in Chaos Brutal looks on past its six drops until it has looked at its budget of positions', () => {
+  const board = emptyBoard();
+  board[5] = [0, 0, RED, YELLOW, RED, YELLOW, 0];
+  const search = (options) => {
     const reported = [];
-    chooseMove(position(board, { chaosMode: true }), { difficulty, onIteration: (progress) => reported.push(progress) });
-    return reported[0].maximumDepth;
+    chooseMove(position(board, { chaosMode: true }), { ...options, onIteration: (progress) => reported.push(progress) });
+    return reported;
   };
-  assert.equal(depths('brutal', [0, 0, RED, YELLOW, RED, YELLOW, 0]), 4);
-  assert.equal(depths('brutal', [0, 0, RED, YELLOW, RED, YELLOW, RED]), 6);
-  assert.equal(depths('hard', [0, 0, RED, YELLOW, RED, YELLOW, 0]), 5, 'Hard keeps its depth');
+  const reports = search({ difficulty: 'brutal' });
+  assert.deepEqual(reports.map(({ depth }) => depth), reports.map((_report, index) => index + 1));
+  assert.ok(reports.length > 6, `${reports.length} drops deep`);
+  // 12 million cells are 285,714 positions of 42. The last depth begins below that, and ends above it.
+  assert.ok(reports.at(-2).nodes < 285_714 && reports.at(-1).nodes >= 285_714, `${reports.at(-2).nodes}, ${reports.at(-1).nodes}`);
+  // The page's progress bar follows the positions.
+  assert.ok(reports.at(-2).fraction < 1 && reports.at(-1).fraction === 1);
+  // A given depth is all that is searched, and Hard keeps to its own. A turn of the board is looked at one drop deeper.
+  for (const [options, depth] of [[{ difficulty: 'brutal', maximumDepth: 3 }, 3], [{ difficulty: 'hard' }, 5]]) {
+    const depths = search(options).filter(({ transformVerification }) => !transformVerification).map((report) => report.depth);
+    assert.equal(depths.at(-1), depth, options.difficulty);
+  }
 });
 
 test('Brutal Chaos search does not trade opening drop depth for a horizon rotation', () => {

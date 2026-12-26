@@ -29,8 +29,8 @@
 //
 //   node scripts/neural-strength-positions.mjs [--out <path>] [--verbose]
 //
-// which rewrites tests/fixtures/neural-strength-positions.json in about a
-// quarter of an hour on one core. New positions need a new calibration of
+// which rewrites tests/fixtures/neural-strength-positions.json in under a
+// minute on one core. New positions need a new calibration of
 // tests/strength/neural-strength.mjs on the shipped network.
 
 import { writeFile } from 'node:fs/promises';

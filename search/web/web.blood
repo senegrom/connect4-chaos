@@ -65,15 +65,15 @@ fn put(mut answer: [f64], found: search.Found) {
     answer[5] = if found.verified { 1.0 } else { 0.0 }
 }
 
-/// The bounded Chaos search. Settings: depth, extra turns of the board, quiescence depth, whether to use the table, and
-/// the move to try first.
+/// The bounded Chaos search. Settings: depth, extra turns of the board, quiescence depth, whether to use the table, the
+/// move to try first, and the positions to look at before it stops going deeper.
 @export("search_chaos")
 pub fn search_chaos(numbers: [i32], mut answer: [f64]) needs { Page } {
     let r = Request.of(numbers)
     let rules = r.rules()
     let position = r.position(rules)
     let seen = r.occurrences(rules)
-    let limits = search.Limits { depth: r.settings[0], turns: r.settings[1], quiescence: r.settings[2], table: r.settings[3] != 0 }
+    let limits = search.Limits { depth: r.settings[0], budget: r.settings[5].to_u64(), turns: r.settings[1], quiescence: r.settings[2], table: r.settings[3] != 0 }
     let search = search.Chaos.new(move rules, r.ai, limits, move seen)
     let found = search.run(position, action_of(r.settings[4]), (r.rows * r.cols).to_i32()) { found =>
         put(mut answer, found)
@@ -82,14 +82,15 @@ pub fn search_chaos(numbers: [i32], mut answer: [f64]) needs { Page } {
     put(mut answer, found)
 }
 
-/// The bounded classic search. Settings: depth, quiescence depth, and the drop to try first.
+/// The bounded classic search. Settings: depth, quiescence depth, the drop to try first, and the positions to look at
+/// before it stops going deeper.
 @export("search_classic")
 pub fn search_classic(numbers: [i32], mut answer: [f64]) needs { Page } {
     let r = Request.of(numbers)
     let rules = r.rules()
     let position = r.position(rules)
     let search = search.Classic.new(move rules, r.ai, r.settings[1])
-    let found = search.run(position, action_of(r.settings[2]), r.settings[0]) { found =>
+    let found = search.run(position, action_of(r.settings[2]), r.settings[0], r.settings[3].to_u64()) { found =>
         put(mut answer, found)
         Page.progress()
     }
@@ -108,32 +109,34 @@ pub fn search_standard(numbers: [i32], mut answer: [f64]) needs { Page } {
     put(mut answer, found)
 }
 
-/// The exact search of the standard board. Setting: table bits.
+/// The exact search of the standard board. Settings: table bits, the most positions to look at, no limit if that is
+/// negative, and the drop to try first.
 @export("solve_standard")
 pub fn solve_standard(numbers: [i32], mut answer: [f64]) needs { Page } {
     let r = Request.of(numbers)
-    solve(r, search.Exact.new(r.grid(), std.u64.MAX, true), mut answer)
+    solve(r, search.Exact.new(r.grid(), r.settings[1].to_u64(), true), action_of(r.settings[2]), mut answer)
 }
 
-/// The exact search of any classic board of up to 7 by 7 cells. Settings: table bits, and the most positions to look at
-/// as the low and the high half of a number, no limit if that is negative.
+/// The exact search of any classic board of up to 7 by 7 cells. Settings: table bits, the most positions to look at as
+/// the low and the high half of a number, no limit if that is negative, and the drop to try first.
 @export("solve_classic")
 pub fn solve_classic(numbers: [i32], mut answer: [f64]) needs { Page } {
     let r = Request.of(numbers)
     // A negative half makes it larger than any count.
     let limit = r.settings[2].to_u64() << 32u64 | r.settings[1].to_u32().to_u64()
-    solve(r, search.Exact.new(r.grid(), limit, false), mut answer)
+    solve(r, search.Exact.new(r.grid(), limit, false), action_of(r.settings[3]), mut answer)
 }
 
 /// Answers with 1, the column, the outcome for the player to move, positions and table hits. The first number is 0 in a
-/// progress report, and 2 when the limit was passed.
-fn solve(r: Request, move solver: search.Exact, mut answer: [f64]) needs { Page } {
+/// progress report, and 2 when the limit was passed: then the column is the best guess, and the outcome says nothing.
+fn solve(r: Request, move solver: search.Exact, favourite: u64, mut answer: [f64]) needs { Page } {
     let nothing = search.Choice { action: search.NO_ACTION, score: 0 }
-    let best = solver.run(solver.grid.read(r.cells, r.player), r.settings[0].to_u64()) { s =>
+    let best = solver.run(solver.grid.read(r.cells, r.player), r.settings[0].to_u64(), favourite) { s =>
         put_outcome(mut answer, 0.0, nothing, s.nodes, s.table_hits)
         Page.progress()
-    } catch { search.LimitPassed {} => return put_outcome(mut answer, 2.0, nothing, solver.nodes, 0) }
-    put_outcome(mut answer, 1.0, best, solver.nodes, solver.table_hits)
+    }
+    let state: f64 = if solver.nodes > solver.limit { 2.0 } else { 1.0 }
+    put_outcome(mut answer, state, best, solver.nodes, solver.table_hits)
 }
 
 fn put_outcome(mut answer: [f64], state: f64, best: search.Choice, nodes: u64, table_hits: u64) {
