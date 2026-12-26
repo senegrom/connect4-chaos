@@ -32,3 +32,8 @@ _site*/
 
 # node --test TAP reports, written for scripts/require-no-skips.mjs.
 node-test.tap
+
+# lab
+person/
+srctimed/
+prof/

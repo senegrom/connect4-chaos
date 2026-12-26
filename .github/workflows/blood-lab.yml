@@ -1,0 +1,54 @@
+name: Blood lab
+on:
+  push:
+    branches: ['blood-lab**']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  node:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Lab
+        run: bash lab/run.sh
+        env:
+          JOB: node
+  page:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [webkit, chromium]
+        runner: [macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: pip install -r scripts/browser-requirements.txt && python -m playwright install --with-deps ${{ matrix.engine }}
+      - name: Lab
+        run: bash lab/run.sh
+        env:
+          JOB: page
+          ENGINE: ${{ matrix.engine }}
+          PYTHONUNBUFFERED: '1'
