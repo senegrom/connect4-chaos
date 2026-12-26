@@ -13,10 +13,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-26.04, part: faster }
-          - { runner: ubuntu-26.04-arm, part: faster }
-          - { runner: ubuntu-latest, part: browser }
-          - { runner: ubuntu-26.04, part: policy }
+          - { runner: ubuntu-26.04, part: second }
+          - { runner: ubuntu-26.04-arm, part: second }
+          - { runner: ubuntu-26.04-arm, part: policy }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:

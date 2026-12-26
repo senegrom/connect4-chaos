@@ -1,0 +1,6 @@
+/// The Chaos solver of search/, which the page uses for endgames, on whole boards as a native program.
+Package {
+    name: "tablebench"
+    entry: "tablebench.main"
+    deps: [Dep { name: "search" }]
+}

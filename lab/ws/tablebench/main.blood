@@ -1,0 +1,32 @@
+/// Solves a Chaos board from its empty position with the solver that the page uses for endgames, and counts the wins, draws
+/// and losses, to compare them with those of the C++ solvers.
+namespace tablebench
+
+fn seconds(from: u64) -> f64 { (std.perf.now_ns() - from).to_f64() / 1_000_000_000.0 }
+
+fn solved(rows: u64, cols: u64, connect: u64, most: u64) -> str {
+    let start = std.perf.now_ns()
+    let rules = search.Rules.new(rows, cols, connect)
+    let empty = search.Board { pieces: [search.NO_CELLS; 2], turned: false }
+    let g = try { search.Edges.explore(move rules, empty, 100, 0, most)?.reversed() } catch { search.TooMany {} => return "more than $most positions\n" }
+    let explored = seconds(start)
+    let v = g.values(0)
+    let counts: [u64; 3] = [0; 3]
+    for number in 0..g.facts.len() { counts[(v.of(number) + 1).to_u64()] += 1 }
+    "blood: ${rows}x$cols connect $connect: states ${g.facts.len()} wins ${counts[2]} draws ${counts[1]} losses ${counts[0]} root ${v.of(0)}, explored in $explored s, whole ${seconds(start)} s\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    try {
+        let args = std.os.args()
+        let rows = std.num.parse_u64(args[0])?
+        let cols = std.num.parse_u64(args[1])?
+        let connect = std.num.parse_u64(args[2])?
+        std.sys.Stdio.write_out(solved(rows, cols, connect, std.num.parse_u64(args[3])?))?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1
+        std.Malformed { .. } => 2
+        std.Overflow { .. } => 3
+    }
+}
