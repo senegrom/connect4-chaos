@@ -17,9 +17,13 @@ const PARTS = {
   'perfect-chaos-runtime.js': { choosePerfectChaosMove: 'table', isPerfectChaosVariant: 'checks' },
   'perfect-classic-runtime.js': { choosePerfectClassicMove: 'table', isPerfectClassicVariant: 'checks', usesPerfectClassicPolicy: 'checks' },
 };
+// A folder that is there already, the src of a built site, is changed in place.
 const folder = process.argv[2];
-rmSync(folder, { recursive: true, force: true });
-cpSync('src', folder, { recursive: true });
+if (process.argv[3] !== 'here') {
+  rmSync(folder, { recursive: true, force: true });
+  cpSync('src', folder, { recursive: true });
+}
+PARTS['search-kernel.js'].start = 'start of the module';
 // The tables stay where the modules look for them: ../assets and ../data.
 for (const [file, functions] of Object.entries(PARTS)) {
   let text = readFileSync(`${folder}/${file}`, 'utf8');

@@ -75,6 +75,7 @@ def parts(turn):
         found.update({'module': lab['module'], 'compile': lab['compile'], 'base64': lab['base64'], 'instance': lab['instance'], 'hash': lab['hash'], 'tables': lab['tables'],
                       'in worker': lab['at'] - start['got'], 'choose': lab['at'] - searching['lab']['at'], 'data': searching['lab']['at'] - start['got'], 'graph': lab['ready'] - lab['origin'],
                       'post to origin': lab['origin'] - post['at'], 'ready to got': start['got'] - lab['ready'], 'result on its way': result['at'] - lab['at']})
+        found['parts'] = lab.get('parts', {})
         found['outside'] = found['choose'] - lab['module'] - lab['compile'] - lab['base64'] - lab['instance']
     return found
 
@@ -107,6 +108,11 @@ def show(found, names):
     return ', '.join(f'{name} {found[name]:.0f}' if found.get(name, 0) >= 10 else f'{name} {found.get(name, 0):.1f}' for name in names if name in found)
 
 
+def named(turns_):
+    names = sorted({name for turn in turns_ for name in turn.get('parts', {})}, key=lambda name: -sum(turn.get('parts', {}).get(name, 0) for turn in turns_))
+    return '    parts in the worker, median and mean: ' + ', '.join(f"{name} {middle([turn.get('parts', {}).get(name, 0) for turn in turns_]):.2f} {sum(turn.get('parts', {}).get(name, 0) for turn in turns_) / max(1, len(turns_)):.2f}" for name in names)
+
+
 def first(playwright, browser):
     for place in places:
         label, _, folder = place.partition('=')
@@ -136,6 +142,7 @@ def first(playwright, browser):
                 keys = [key for key in turns[0] if isinstance(turns[0][key], (int, float)) and not isinstance(turns[0][key], bool)]
                 middles = lambda list_: {key: middle([turn.get(key, 0) for turn in list_]) for key in keys}
                 print(f"F {label} {engine}, {name}, service worker {workers}, {count} visits, {turns[0].get('solver') or 'search'}\n    first:  {show(middles(turns), keys)}\n    second: {show(middles(second), keys)}\n    seen from outside {middle(outer):.0f}", flush=True)
+                print(named(turns), flush=True)
                 if graphs and _ == count - 1 and name in ('chaos brutal', 'classic perfect'):
                     graph = graphs[-1]
                     print(f"    the worker loads {len(graph)} files, {sum(entry['size'] for entry in graph) / 1000:.0f} KB, {sum(entry['bytes'] for entry in graph) / 1000:.0f} KB over the network: "
@@ -152,6 +159,8 @@ def turns(playwright, browser):
     plans = [(f'{kind} {level}', dict(rows=6, cols=7, connect=4, opponent=level, chaosMode=kind == 'chaos')) for level in ('easy', 'medium', 'hard', 'brutal') for kind in ('classic', 'chaos')]
     plans += [('classic perfect', CONFIGS['classic perfect']), ('chaos perfect 4x5', CONFIGS['chaos perfect 4x5'])]
     for name, config in plans:
+        if name not in os.environ.get('ONLY', name).split(','):
+            continue
         every, rules, painted = [], {}, []
         for number in range(count):
             context = context_for(browser, playwright, {**config, 'startingPlayer': 1})
@@ -184,6 +193,7 @@ def turns(playwright, browser):
             print(f"I {engine}, {name}: isolated {page_isolated}, outside the module, sorted: " + ' '.join(f"{turn.get('outside', 0):.2f}" for turn in sorted(later, key=lambda turn: turn.get('outside', 0))), flush=True)
         keys = ['whole', 'animation', 'before', 'worker', 'in worker', 'module', 'outside', 'data', 'result on its way', 'after', 'busy with reports', 'reports']
         mean = lambda key: sum(turn.get(key, 0) for turn in later) / max(1, len(later))
+        print(named(later))
         print(f"T {engine}, {name}: {len(later)} turns after the first\n    mean:   " + show({key: mean(key) for key in keys}, keys) + "\n    median: " + show({key: middle([turn.get(key, 0) for turn in later]) for key in keys}, keys)
               + f"\n    drawn {middle(painted):.0f} later | rules a turn, times and ms: " + ', '.join(f'{key} {times / len(every):.1f} {took / len(every):.2f}' for key, (times, took) in sorted(rules.items(), key=lambda item: -item[1][1])), flush=True)
 
@@ -209,8 +219,27 @@ def steps(playwright, browser):
         print(f'S {engine}, median of {count}: {json.dumps(middles)}', flush=True)
 
 
+CAN = """async () => {
+  const base = document.baseURI, said = {}, timed = async (work) => { const t = performance.now(); await work(); return Math.round((performance.now() - t) * 10) / 10; };
+  const attempt = async (name, work) => { try { said[name] = await work() ?? 'works'; } catch (error) { said[name] = String(error).slice(0, 170); } };
+  await attempt('import of an empty module', () => import(base + 'assets/empty.wasm').then(() => 'works'));
+  await attempt('import of the search', () => import(base + 'assets/search.wasm').then(() => 'works'));
+  await attempt('worker from a module', () => new Promise((done) => { const worker = new Worker(base + 'assets/empty.wasm', { type: 'module' }); worker.onerror = (event) => done('fails ' + (event.message ?? '')); setTimeout(() => done('no error, no message'), 2500); }));
+  await attempt('service worker from a module', () => navigator.serviceWorker.register(base + 'assets/search.wasm', { scope: base + 'assets/' }).then(() => 'works'));
+  const imports = { env: { progress() {} } };
+  await attempt('fetched and compiled as it arrives, ms', async () => [await timed(() => WebAssembly.instantiateStreaming(fetch(base + 'assets/search.wasm'), imports)), await timed(() => WebAssembly.instantiateStreaming(fetch(base + 'assets/search.wasm'), imports))].join(', '));
+  return said; }"""
+
+
+def can(playwright, browser):
+    page = browser.new_context().new_page()
+    page.goto(address(places[0]), wait_until='domcontentloaded')
+    page.wait_for_timeout(800)
+    print(f'C {engine}: {json.dumps(page.evaluate(CAN))}', flush=True)
+
+
 with sync_playwright() as playwright:
     browser = getattr(playwright, engine).launch(headless=True, args=['--disable-gpu'] if engine == 'chromium' else [])
     print(f'== {command} {engine} {browser.version}', flush=True)
-    {'first': first, 'turns': turns, 'steps': steps}[command](playwright, browser)
+    {'first': first, 'turns': turns, 'steps': steps, 'can': can}[command](playwright, browser)
     browser.close()

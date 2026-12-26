@@ -1,4 +1,5 @@
 // In the page before its own scripts: notes what happens when. Changes nothing the page does.
+globalThis.LAB ??= { enter() {}, leave() {} };
 (() => {
   if (window.__lab || !location.protocol.startsWith('http')) return;
   const at = () => performance.timeOrigin + performance.now();

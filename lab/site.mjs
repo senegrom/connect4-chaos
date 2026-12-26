@@ -33,4 +33,12 @@ for (const [file, names] of [['engine.js', ['applyAction', 'resolveActionOutcome
 if (process.argv[4] === 'early') {
   writeFileSync(`${to}/src/app.js`, `${readFileSync(`${to}/src/app.js`, 'utf8')}\nsetTimeout(() => { if (isAiGame() && state.config.opponent !== 'neural') ensureAiWorker(); }, 200);\n`);
 }
+// And what the module's way into the worker costs: base64 with a plain loop instead of a call for every letter.
+if (process.argv[4] === 'loop') {
+  change('src/search-kernel.js', 'Uint8Array.from(atob(SEARCH_WASM), (letter) => letter.charCodeAt(0))', 'plain(atob(SEARCH_WASM))');
+  writeFileSync(`${to}/src/search-kernel.js`, `${readFileSync(`${to}/src/search-kernel.js`, 'utf8')}\nfunction plain(text) { const bytes = new Uint8Array(text.length); for (let i = 0; i < text.length; i += 1) bytes[i] = text.charCodeAt(i); return bytes; }\n`);
+}
+const wasm = /SEARCH_WASM = '([^']+)'/.exec(readFileSync('src/search-wasm.js', 'utf8'))[1];
+writeFileSync(`${to}/assets/search.wasm`, Buffer.from(wasm, 'base64'));
+writeFileSync(`${to}/assets/empty.wasm`, Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0));
 console.log(`${to} is ready`);
