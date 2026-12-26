@@ -13,12 +13,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-26.04, part: big }
-          - { runner: ubuntu-26.04-arm, part: big }
-          - { runner: ubuntu-26.04, part: tables }
-          - { runner: macos-15, part: mac }
+          - { runner: ubuntu-26.04, part: faster }
+          - { runner: ubuntu-26.04-arm, part: faster }
+          - { runner: ubuntu-latest, part: browser }
+          - { runner: ubuntu-26.04, part: policy }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
