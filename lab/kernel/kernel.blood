@@ -1,0 +1,63 @@
+/// A 3 by 3 convolution of 384 channels into 384 on 10 by 10 cells, as the network does 40 times for one position:
+/// 133 million multiplications. Four rows of weights by eight cells at a time, two vectors of four numbers each.
+namespace kernel
+
+const CHANNELS: u64 = 384
+/// The channels put out come in blocks of four, the 100 cells in panels of eight, the last one half empty.
+const BLOCKS: u64 = 96
+const PANELS: u64 = 13
+const PANEL: u64 = 3_072
+
+/// For each of the nine neighbours, the cells it is taken from, eight next to each other, channel after channel.
+/// `image` holds each channel with a border of zeros, 12 by 12 numbers.
+@export("arrange")
+pub fn arrange(image: [f32], mut input: [f32]) {
+    for near in 0..9u64 {
+        let first = near / 3 * 12 + near % 3
+        for panel in 0..PANELS {
+            let into = (near * PANELS + panel) * PANEL
+            for channel in 0..CHANNELS {
+                let from = channel * 144 + first
+                for lane in 0..8u64 {
+                    let cell = panel * 8 + lane
+                    input[into + channel * 8 + lane] = if cell < 100 { image[from + cell / 10 * 12 + cell % 10] } else { 0.0 }
+                }
+            }
+        }
+    }
+}
+
+/// Adds four rows of `weights` times one panel of `input` to the 32 numbers of `out`.
+@inline(always)
+fn four_by_eight(weights: [f32], input: [f32], mut out: [f32]) {
+    let a = std.simd.f32x8.load_slice(out, 0)
+    let b = std.simd.f32x8.load_slice(out, 8)
+    let c = std.simd.f32x8.load_slice(out, 16)
+    let d = std.simd.f32x8.load_slice(out, 24)
+    for channel in 0..CHANNELS {
+        let x = std.simd.f32x8.load_slice(input, channel * 8)
+        a = x * std.simd.f32x8.splat(weights[channel * 4]) + a
+        b = x * std.simd.f32x8.splat(weights[channel * 4 + 1]) + b
+        c = x * std.simd.f32x8.splat(weights[channel * 4 + 2]) + c
+        d = x * std.simd.f32x8.splat(weights[channel * 4 + 3]) + d
+    }
+    a.store_slice(mut out, 0)
+    b.store_slice(mut out, 8)
+    c.store_slice(mut out, 16)
+    d.store_slice(mut out, 24)
+}
+
+@export("convolve")
+pub fn convolve(weights: [f32], input: [f32], mut out: [f32]) {
+    for i in 0..out.len() { out[i] = 0.0 }
+    for near in 0..9u64 {
+        for block in 0..BLOCKS {
+            let from = (near * BLOCKS + block) * CHANNELS * 4
+            for panel in 0..PANELS {
+                let cells = (near * PANELS + panel) * PANEL
+                let at = (block * PANELS + panel) * 32
+                four_by_eight(weights[from..from + CHANNELS * 4], input[cells..cells + PANEL], mut out[at..at + 32])
+            }
+        }
+    }
+}

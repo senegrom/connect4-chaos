@@ -16,7 +16,8 @@ jobs:
         include:
           - { runner: ubuntu-26.04, what: node }
           - { runner: ubuntu-26.04-arm, what: node }
-          - { runner: macos-15, what: page }
+          - { runner: ubuntu-26.04, what: blood }
+          - { runner: macos-15, what: alone }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -28,13 +29,25 @@ jobs:
           node-version: 24
       - run: npm ci --ignore-scripts
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: matrix.what == 'page'
+        if: startsWith(matrix.runner, 'macos')
         with:
           python-version: '3.12'
       - name: Browsers
-        if: matrix.what == 'page'
+        if: startsWith(matrix.runner, 'macos')
         run: pip install -r scripts/browser-requirements.txt && python -m playwright install --with-deps webkit chromium
+      - name: Install Blood
+        if: matrix.what == 'blood'
+        shell: bash
+        run: |
+          mkdir -p ~/.local/blood && cd ~/.local/blood
+          if [ "$(uname -m)" = x86_64 ]; then a=linux-x86_64 s=d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
+          else a=linux-arm64 s=6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870; fi
+          curl -fsSL --retry 5 -o ~/blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.21/blood-0.0.21-$a.tar.gz
+          echo "$s  $HOME/blood.tar.gz" | sha256sum -c -
+          tar -xzf ~/blood.tar.gz && echo "$PWD" >> "$GITHUB_PATH"
       - name: Lab
         run: bash lab/run.sh
         env:
           WHAT: ${{ matrix.what }}
+          BLOOD_CC: /usr/bin/clang-21
+          BLOOD_WASM_LD: /usr/bin/wasm-ld-21

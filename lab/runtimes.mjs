@@ -37,6 +37,6 @@ for (let i = 0; i < 14; i += 1) {
   if (i >= 4) times.push(now() - start);
   first ??= Array.from(outputs.value.data.slice(0, 3)).map((value) => value.toFixed(3)).join(' ');
 }
-console.log(`runtime ${build.padEnd(5)} threads ${ort.env.wasm.numThreads} level ${level.padEnd(8)} ${model === 'released' ? 'fp16 model' : 'fp32 model'} ${positions} at a time: ${ms(median(times) / positions)} ms a position `
+console.log(`runtime ${build.padEnd(5)} threads ${ort.env.wasm.numThreads} level ${level.padEnd(8)} ${model === 'released' ? 'released model' : model.padEnd(14)} ${positions} at a time: ${ms(median(times) / positions)} ms a position `
   + `(${ms(Math.min(...times) / positions)} to ${ms(Math.max(...times) / positions)}), start ${ms(started)} ms, value ${first}`);
 process.exit(0);

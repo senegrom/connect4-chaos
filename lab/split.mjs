@@ -9,9 +9,10 @@ import { readModelBytes } from '../scripts/model-source.mjs';
 import { RULES, clock, mean, ms, mulberry, now, playRounds, sum, timedMove, watchTimers } from './common.mjs';
 
 const [threads, plan, recording, ...only] = process.argv.slice(2);
+// The page's build cannot start threads under Node. The package's own build for Node can, and with one thread both take the same time (lab/runtimes.mjs).
 const urls = assetUrls();
-const ort = await import(urls.runtime);
-ort.env.wasm.wasmPaths = urls.base;
+const ort = await import(threads === '1' ? urls.runtime : 'onnxruntime-web');
+if (threads === '1') ort.env.wasm.wasmPaths = urls.base;
 ort.env.wasm.numThreads = Number(threads);
 let bytes = await readModelBytes({ allowDownload: true });
 const network = await startBackend(ort, bytes, 'wasm');

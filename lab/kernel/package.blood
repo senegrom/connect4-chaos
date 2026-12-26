@@ -1,0 +1,6 @@
+/// One convolution of the network, to see what Blood's vectors give in WebAssembly. A measurement, not a port.
+Package {
+    name: "kernel"
+    caps: []
+    ffi: Ffi { symbols: ["convolve", "arrange"] }
+}
