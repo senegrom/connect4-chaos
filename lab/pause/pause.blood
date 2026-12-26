@@ -1,0 +1,15 @@
+/// Asks the page again and again and keeps every answer in a list of its own, which has to survive each wait.
+namespace pause
+
+extern service Page {
+    fn ask(number: u32) -> f64 = "ask";
+}
+
+@export("search")
+pub fn search(rounds: u32) -> f64 needs { Page } {
+    let answers: Vec<f64> = []
+    for i in 0..rounds { answers.push(Page.ask(i)) }
+    let sum: f64 = 0.0
+    for i in 0..answers.len() { sum += answers[i] * (i + 1).to_f64() }
+    sum
+}

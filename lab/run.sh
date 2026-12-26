@@ -63,5 +63,11 @@ engines)
   done
   for again in 1 2; do for model in released rewritten.onnx rewritten-half.onnx; do python lab/models-page.py webkit wasm 2 1 $model; done; done
   ;;
+pause)
+  V=21; [ -x /usr/bin/clang-21 ] || V=18; command -v wasm-ld-$V > /dev/null || { sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends lld-$V > /dev/null; }
+  export BLOOD_CC=/usr/bin/clang-$V BLOOD_WASM_LD=/usr/bin/wasm-ld-$V BLOOD_QUERY_V2_COLD=1
+  part a call that waits; (cd lab/pause && blood build pause --target wasm32-unknown-unknown --emit cdylib --opt 2 -o pause.wasm 2>&1 | cut -c1-500 | tail -30)
+  ls -l lab/pause/pause.wasm; python lab/pause/pause-page.py chromium webkit
+  ;;
 esac
 part done

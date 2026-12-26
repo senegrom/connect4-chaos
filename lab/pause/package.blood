@@ -1,0 +1,9 @@
+/// A call that has to wait for the page in its middle, as the Neural search waits for the network. A measurement, not a port.
+Package {
+    name: "pause"
+    caps: []
+    ffi: Ffi {
+        symbols: ["search", "ask"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}
