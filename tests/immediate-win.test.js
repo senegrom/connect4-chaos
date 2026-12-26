@@ -157,6 +157,15 @@ test('the analysis line reports that win without claiming a device ran the netwo
     solver: 'neural', solved: false, backend: 'webgpu' }), 'Neural network · 64 simulations · on the GPU · 4.5s');
 });
 
+test('the analysis line says that Move now cut an exact solve short', () => {
+  const line = analysisLine('brutal');
+  const solve = { score: 0, depth: 28, nodes: 65_536, elapsedMs: 100 };
+  assert.equal(line({ ...solve, solver: 'classic-exact', solved: false }), 'Exact solve, cut short · 28 cells left · 65,536 positions');
+  assert.equal(line({ ...solve, solver: 'classic-exact', solved: true }), 'Exact classic solve · 28 cells left · 65,536 positions');
+  assert.match(line({ ...solve, solver: 'bitboard-exact', solved: false }), /^Exact solve, cut short · 65,536 positions/);
+  assert.match(line({ ...solve, solver: 'bitboard-exact', solved: true }), /^Exact terminal solve · 65,536 positions/);
+});
+
 /** Red to move on 6x7 Chaos wins at once with drop 6. Six cells are empty,
  * so the exact endgame takes the position at every searched level. */
 function chaosEndgameWin() {

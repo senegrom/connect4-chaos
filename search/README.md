@@ -27,10 +27,11 @@ This needs Blood 0.0.21, as `blood` or the command in the environment variable `
 makes it start from scratch: this version can reuse outdated results after some edits
 ([issue 2519](https://github.com/anomalyco/blood/issues/2519)). `search:build` does so by itself.
 
-**The answers are pinned.** `tests/search-numbers.test.js` holds the search to its numbers on some 220 positions: the
-move, the score, the depth, the positions visited and the table hits, recorded from the JavaScript search that this one
-replaced. A faster search passes, and one that looks at other positions does not. After a deliberate change, record them
-again with `node scripts/search-numbers.mjs` and look at what became different. `tests/search-references.test.js` has to
+**The answers are pinned.** `tests/search-numbers.test.js` holds the search to its numbers on some 230 positions: the
+move, the score, the depth, the positions visited and the table hits. They were recorded from the JavaScript search that
+this one replaced. When Brutal began to look further, its answers were recorded again, and so were the counts of the
+exact classic solver, some of Hard's among them. A faster search passes, and one that looks at other positions does not. After a deliberate change, record them again with
+`node scripts/search-numbers.mjs` and look at what became different. `tests/search-references.test.js` has to
 pass in any case: it compares with a plain minimax and with the JavaScript solvers kept in `tests/reference/`.
 
 **So is the module.** CI compiles the search again and refuses a commit whose module is not, byte for byte, what the source

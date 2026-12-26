@@ -7,6 +7,8 @@ pub struct Classic {
     ai: u64
     /// How far threats are followed.
     quiescence: i32
+    /// The most positions to look at.
+    limit: u64
     nodes: u64
     table_hits: u64
     table: Table
@@ -14,8 +16,12 @@ pub struct Classic {
 }
 
 pub fn Classic.new(move rules: Rules, ai: u64, quiescence: i32) -> Classic {
-    Classic { rules, ai, quiescence, nodes: 0, table_hits: 0, table: Table.new(), cutoffs: Cutoffs.new() }
+    Classic { rules, ai, quiescence, limit: std.u64.MAX, nodes: 0, table_hits: 0, table: Table.new(), cutoffs: Cutoffs.new() }
 }
+
+/// From here on scores mean nothing.
+@inline(always)
+fn Classic.is_over(s: Classic) -> bool { s.nodes >= s.limit }
 
 /// Every drop, best first and equal ones from the left. On the cells of `wins` the player wins, on those of `threats`
 /// the opponent would.
@@ -38,6 +44,7 @@ fn Classic.children(s: Classic, board: Board, player: u64, wins: Cells, threats:
 /// Past the horizon only threats are followed: a side that can win at once does, and one that must defend tries every
 /// defence.
 fn Classic.follow_threats(mut s: Classic, board: Board, player: u64, low: i32, high: i32, ply: i32, remaining: i32) -> i32 {
+    if s.is_over() { return 0 }
     s.nodes += 1
     let opponent = 1 - player
     if !s.rules.winning_landings(board, player).is_empty() { return mate(player, s.ai, ply) }
@@ -77,6 +84,7 @@ fn Classic.follow_threats(mut s: Classic, board: Board, player: u64, low: i32, h
 
 fn Classic.minimax(mut s: Classic, board: Board, player: u64, depth: i32, low: i32, high: i32, ply: i32) -> i32 {
     if depth <= 0 { return s.follow_threats(board, player, low, high, ply, s.quiescence) }
+    if s.is_over() { return 0 }
     s.nodes += 1
 
     let alpha = low
@@ -134,12 +142,17 @@ fn Classic.best_drop(mut s: Classic, board: Board, player: u64, depth: i32, pref
     best
 }
 
-/// Looks one drop deeper at a time, tries the drop `first` first, and reports each finished depth.
-pub fn Classic.run(mut s: Classic, position: Position, first: u64, depth: i32, report: Found -> ()) -> Found {
+/// Looks one drop deeper at a time, tries the drop `first` first, and reports each finished depth. After `depth` drops it
+/// goes on while it has looked at fewer positions than `budget`. A depth that would take it past four times the budget is
+/// broken off and does not count; without a budget none is.
+pub fn Classic.run(mut s: Classic, position: Position, first: u64, depth: i32, budget: u64, report: Found -> ()) -> Found {
+    if budget > 0 { s.limit = 4 * budget }
     let best = Found { action: first, score: 0 }
-    for d in 1..=depth {
+    let empty = s.rules.shape(position.board).cells.count() - position.board.occupied().count()
+    for d in 1..=empty.to_i32() {
+        if d > depth && s.nodes >= budget { break }
         let found = s.deepen(position, d, best)
-        if found.action == NO_ACTION { break }
+        if found.action == NO_ACTION || s.is_over() { break }
         best = found
         report(best)
         if best.score.abs() >= MATE - d - 1 { break }

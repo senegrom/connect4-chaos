@@ -5,10 +5,12 @@ namespace search
 /// The third occurrence of a position draws.
 const DRAWING_OCCURRENCE: u64 = 3
 
-/// How far to look: in drops, in turns of the board on top of them, and past the horizon.
+/// How far to look: in drops, in turns of the board on top of them, and past the horizon. After `depth` drops the search
+/// goes on, up to as many as there are empty cells, while it has looked at fewer positions than `budget`.
 @derive(Copy)
 pub struct Limits {
     depth: i32
+    budget: u64
     turns: i32
     quiescence: i32
     table: bool
@@ -48,6 +50,10 @@ pub fn Chaos.new(move rules: Rules, ai: u64, limits: Limits, move seen: Vec<Seen
         rules, ai, limits, nodes: 0, table_hits: 0, table: Table.new(), cutoffs: Cutoffs.new(), seen, path
     }
 }
+
+/// Whether a depth begun within the budget has taken ten times as much. Then it is broken off and does not count.
+@inline(always)
+fn Chaos.is_over(s: Chaos) -> bool { s.limits.budget > 0 && s.nodes >= 10 * s.limits.budget }
 
 fn tie_break(action: u64, cols: u64) -> i32 { if action < FLIP { 1_000_000 + centrality(action, cols) } else { 0 } }
 
@@ -137,6 +143,7 @@ fn Chaos.can_win(s: Chaos, board: Board, player: u64) -> bool {
 /// Past the horizon only threats are followed: a side that can win at once does, and one that must defend tries every
 /// defence.
 fn Chaos.quiescence(mut s: Chaos, board: Board, player: u64, low: i32, high: i32, ply: i32, remaining: i32) -> i32 {
+    if s.is_over() { return 0 }
     s.nodes += 1
     let opponent = 1 - player
     if !s.rules.winning_landings(board, player).is_empty() { return mate(player, s.ai, ply) }
@@ -210,6 +217,7 @@ fn Chaos.follow(mut s: Chaos, child: Child, player: u64, drops: i32, turns: i32,
 
 fn Chaos.minimax(mut s: Chaos, board: Board, player: u64, drops: i32, turns: i32, low: i32, high: i32, ply: i32) -> i32 {
     if drops <= 0 { return s.quiescence(board, player, low, high, ply, s.limits.quiescence) }
+    if s.is_over() { return 0 }
     s.nodes += 1
 
     let alpha = low
@@ -286,9 +294,11 @@ fn Chaos.root(mut s: Chaos, position: Position, drops: i32, preferred: u64, low:
 /// Looks one drop deeper at a time, tries the move `first` first, and reports each finished depth.
 pub fn Chaos.run(mut s: Chaos, position: Position, first: u64, cells: i32, report: Found -> ()) -> Found {
     let best = Found { action: first, score: 0 }
-    for depth in 1..=s.limits.depth {
+    let empty = cells - position.board.occupied().count().to_i32()
+    for depth in 1..=cells {
+        if depth > s.limits.depth && (depth > empty || s.nodes >= s.limits.budget) { break }
         let found = s.deepen(position, depth, best)
-        if found.action == NO_ACTION { break }
+        if found.action == NO_ACTION || s.is_over() { break }
         best = found
         report(best)
         if best.score.abs() >= MATE - depth - 1 { break }
@@ -296,11 +306,14 @@ pub fn Chaos.run(mut s: Chaos, position: Position, first: u64, cells: i32, repor
 
     // A turn of the board can look good only because the horizon hides the answer, so it is looked at one drop deeper.
     // A result that is already proven, won or lost, needs no deeper look.
-    let depth = s.limits.depth + 1
+    let depth = best.depth + 1
     if best.action >= FLIP && best.action != NO_ACTION && best.score.abs() < MATE / 2 && depth <= cells
-        && !s.ends_round(position, best.action) {
-        best = Found { verified: true, ..s.deepen(position, depth, best) }
-        report(best)
+        && !s.is_over() && !s.ends_round(position, best.action) {
+        let found = s.deepen(position, depth, best)
+        if !s.is_over() {
+            best = Found { verified: true, ..found }
+            report(best)
+        }
     }
     Found { nodes: s.nodes, table_hits: s.table_hits, ..best }
 }

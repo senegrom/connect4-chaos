@@ -21,7 +21,7 @@ The exact search has no heuristic leaf evaluation. It reaches one of three prove
 - `0`: the side to move can force a draw but not a win;
 - `-1`: the opponent can force a win.
 
-The search uses mover-relative null-window alpha-beta, immediate-win detection, exact forced blocks and double threats, horizontal symmetry, bounded-memory lower/upper transposition records, and deterministic move ordering. Reaching a configured node boundary throws `CLASSIC_EXACT_NODE_LIMIT`; an unfinished search is never converted into a draw or Perfect result.
+The search uses mover-relative null-window alpha-beta, immediate-win detection, exact forced blocks and double threats, horizontal symmetry, bounded-memory lower/upper transposition records, and deterministic move ordering. Reaching a configured node boundary throws `CLASSIC_EXACT_NODE_LIMIT`, unless the caller passes what looking ahead has found, as Brutal does: it then gets the best drop known by then, not marked as solved. An unfinished search is never converted into a draw or Perfect result.
 
 ```js
 import { solveClassicPosition } from './src/classic-solver.js';
