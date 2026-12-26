@@ -1,0 +1,76 @@
+/// Flips each position and turns it both ways, as the C++ program beside it does.
+namespace turnbench
+
+struct Mixer { state: u64 }
+
+@overflow(wrap)
+fn Mixer.next(mut m: Mixer) -> u64 {
+    m.state += 0x9e37_79b9_7f4a_7c15
+    let a = (m.state ^ m.state >> 30u64) * 0xbf58_476d_1ce4_e5b9
+    let b = (a ^ a >> 27u64) * 0x94d0_49bb_1331_11eb
+    b ^ b >> 31u64
+}
+
+@inline(always)
+@overflow(wrap)
+fn mixed(sum: u64, mover: u64, opponent: u64) -> u64 { sum * 0x9e37_79b9_7f4a_7c15 + (mover ^ opponent.rotate_left(32)) }
+
+fn random_positions(rows: u64, cols: u64) -> Vec<[u64; 2]> {
+    let random = Mixer { state: 20_261_226 }
+    let positions: Vec<[u64; 2]> = []
+    for _ in 0..8_192u64 {
+        let pieces: [u64; 2] = [0; 2]
+        for col in 0..cols {
+            let height = random.next() % (rows + 1)
+            let column = (1u64 << height) - 1
+            let colours = random.next() & column
+            pieces[0] |= colours << col * (rows + 1)
+            pieces[1] |= (column ^ colours) << col * (rows + 1)
+        }
+        positions.push(pieces)
+    }
+    positions
+}
+
+fn number(found: [bool; 2]) -> u64 { (if found[0] { 1u64 } else { 0 }) + (if found[1] { 2u64 } else { 0 }) }
+
+fn turned(rules: search.Rules, positions: Vec<[u64; 2]>, rounds: u64, lines: bool) -> (u64, u64) {
+    let sum: u64 = 0
+    let found: u64 = 0
+    let across = rules.across(0)
+    for _ in 0..rounds {
+        for p in positions {
+            let a: [u64; 2] = rules.flip(p, 0)
+            sum = mixed(sum, a[0], a[1])
+            let b: [u64; 2] = rules.rotate(p, 0, search.CLOCKWISE)
+            sum = mixed(sum, b[0], b[1])
+            let c: [u64; 2] = rules.rotate(p, 0, search.COUNTER_CLOCKWISE)
+            sum = mixed(sum, c[0], c[1])
+            if lines { found += number(rules.lines_in(a, 0)) + number(rules.lines_in(b, across)) + number(rules.lines_in(c, across)) }
+        }
+    }
+    (sum, found)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    try {
+        let args = std.os.args()
+        let rows = std.num.parse_u64(args[0])?
+        let cols = std.num.parse_u64(args[1])?
+        let rounds = std.num.parse_u64(args[2])?
+        let rules = search.Rules.new(rows, cols, 4)
+        let positions = random_positions(rows, cols)
+        for pass in 0..2u64 {
+            let start = std.perf.now_ns()
+            let (sum, found) = turned(rules, positions, rounds, pass == 1)
+            let took = (std.perf.now_ns() - start).to_f64() / (rounds * 8_192).to_f64()
+            let what = if pass == 1 { "turns+lines" } else { "turns" }
+            std.sys.Stdio.write_out("${rows}x$cols blood $what $took ns a position (three turns), sum $sum lines $found\n")?
+        }
+        0
+    } catch {
+        std.sys.IoError { .. } => 1
+        std.Malformed { .. } => 2
+        std.Overflow { .. } => 3
+    }
+}

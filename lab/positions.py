@@ -39,9 +39,14 @@ def random_round(rng, rows, cols, connect, pieces):
 
 
 rng = random.Random(20261226)
-for rows, cols in ((4, 4), (4, 5), (5, 4), (4, 6), (6, 4), (5, 5)):
-    print(rows, cols, 4, '-')
-for rows, cols, empty, count in ((5, 6, 24, 25), (6, 5, 24, 25), (6, 6, 26, 25), (5, 7, 26, 25), (7, 5, 26, 25),
-                                 (6, 7, 27, 25), (7, 6, 27, 25), (7, 7, 29, 25)):
-    for _ in range(count):
-        print(rows, cols, 4, random_round(rng, rows, cols, 4, rows * cols - empty))
+if len(sys.argv) == 1:  # many positions, most of them easy
+    for rows, cols, empty in ((5, 5, 25), (5, 6, 28), (6, 5, 28), (6, 6, 30), (5, 7, 30), (7, 5, 30), (6, 7, 32), (7, 6, 32), (7, 7, 35)):
+        for _ in range(1 if empty == 25 else 60):
+            print(rows, cols, 4, random_round(rng, rows, cols, 4, rows * cols - empty) or '-')
+else:  # of those, by the counts of a solver that has a limit, the first four a board that take 3 to 30 million positions
+    taken = {}
+    for line, result in zip(open(sys.argv[1]), open(sys.argv[2])):
+        board, count = result.split()[0], int(result.split()[3])
+        if board == '5x5' or 3_000_000 <= count <= 30_000_000 and taken.get(board, 0) < 4:
+            taken[board] = taken.get(board, 0) + 1
+            print(line.strip())

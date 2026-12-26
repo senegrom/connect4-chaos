@@ -1,0 +1,6 @@
+/// Times the turns of a board in search/ as a native program.
+Package {
+    name: "turnbench"
+    entry: "turnbench.main"
+    deps: [Dep { name: "search" }]
+}

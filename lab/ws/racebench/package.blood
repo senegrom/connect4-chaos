@@ -1,0 +1,5 @@
+/// Has to be refused: several threads change a plain array.
+Package {
+    name: "racebench"
+    entry: "racebench.main"
+}

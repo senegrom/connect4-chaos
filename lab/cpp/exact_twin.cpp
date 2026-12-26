@@ -117,6 +117,7 @@ struct Exact {
   i64 weights[2][64] = {};
   std::vector<u64> table;
   u64 nodes = 0, hits = 0, reports = 0;
+  long long made = 0;   // nanoseconds for the empty table
 
   Exact(const Grid& g, u64 most) : grid(g), limit(most) {
     for (u64 col = 0; col < grid.cols; ++col) {
@@ -211,7 +212,9 @@ struct Exact {
     if (wins != 0) return {int(grid.first(wins)), 1};
     const u64 safe = Grid::safe(landing, grid.fours(stones.own ^ stones.all));
     if (safe == 0) return {int(grid.first(landing)), -1};
+    const auto start = Clock::now();
     table.assign(u64{1} << bits, 0);
+    made = ns(start, Clock::now());
     Tries left = tries(stones.own, stones.all, safe);
     std::pair<int, int> best{-1, -2};
     while (left.first() != 0 && best.second < 1) {
@@ -228,7 +231,7 @@ struct Exact {
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
   std::ifstream file(argv[1]);
-  const u64 bits = std::stoull(argv[2]);
+  const u64 bits = std::stoull(argv[2]), limit = argc > 3 ? std::stoull(argv[3]) : std::numeric_limits<u64>::max();
   u64 rows, columns, connect;
   std::string moves;
   while (file >> rows >> columns >> connect >> moves) {
@@ -241,10 +244,14 @@ int main(int argc, char** argv) {
       stones = {stones.own ^ stones.all, stones.all | cell};
     }
     const auto start = Clock::now();
-    Exact solver(grid, std::numeric_limits<u64>::max());
-    const auto [column, value] = solver.run(stones, bits);
+    Exact solver(grid, limit);
+    std::pair<int, int> best{-1, 0};
+    try {
+      best = solver.run(stones, bits);
+    } catch (const std::runtime_error&) {}
+    const auto [column, value] = best;
     const auto end = Clock::now();
     std::cout << rows << 'x' << columns << ' ' << column << ' ' << value << ' ' << solver.nodes << ' ' << solver.hits << ' '
-              << ns(start, end) << " 0\n";
+              << ns(start, end) << ' ' << solver.made << '\n';
   }
 }

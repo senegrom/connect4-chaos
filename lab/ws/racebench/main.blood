@@ -1,0 +1,9 @@
+namespace racebench
+
+pub fn main() -> u8 {
+    let counts: Vec<u64> = Vec.filled(4, 0)
+    provide { std.tasks.PoolTasks } {
+        std.tasks.parallel_for(4) { w => counts[w % 4] += 1 }
+    }
+    if counts[0] == 1 { 0 } else { 1 }
+}
