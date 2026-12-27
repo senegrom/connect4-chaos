@@ -2,7 +2,7 @@ name: Verify perfect classic policies
 
 # Called by CI on every push to main and every pull request, so Pages never
 # publishes a catalog that a replay of the same commit has not accepted. The
-# replay takes four to six minutes on the runner's four cores. Manual runs
+# replay takes two to five minutes on the runner's four cores. Manual runs
 # remain available.
 on:
   workflow_call:

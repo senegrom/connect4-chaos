@@ -7,20 +7,97 @@ import { job, needs, runKeys, scripts, workflow } from './workflows.mjs';
 // How CI gates Pages.
 const ci = workflow('ci.yml');
 const browser = workflow('browser-regressions.yml');
+// Only a push to main, or CI started by hand on main, assembles the site and deploys it.
+const ON_MAIN = "github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')";
 
 // The README promises that Pages deploys only after every CI job passes on
 // the same commit, and pages.needs is all that holds it to that: main has no
 // branch protection. A job dropped from the list, or a new one never added,
 // could fail and the site would still deploy.
-test('Pages needs every other CI job, and deploys only when CI calls it', () => {
-  const jobs = [...ci.slice(ci.indexOf('\njobs:\n')).matchAll(/^  ([\w-]+):$/gm)].map(([, name]) => name);
+test('Pages needs every other CI job', () => {
+  // Any line this far in starts a job. One with a comment after the name, say,
+  // is then a name that Pages does not need, and no job that nobody sees.
+  const jobs = [...ci.slice(ci.indexOf('\njobs:\n')).matchAll(/^  ([^ #].*?):?$/gm)].map(([, name]) => name);
   assert.deepEqual(needs(ci, 'pages')?.sort(), jobs.filter((name) => name !== 'pages').sort());
-  // A trigger of its own, as pages.yml had until 2026-09-08, deploys with no CI at all.
-  const pages = workflow('pages.yml');
-  assert.equal(pages.slice(pages.indexOf('\non:\n'), pages.indexOf('\npermissions:')).trim(), 'on:\n  workflow_call:');
   // The smoke loads the assembled artifact, so a file the site needs but the
   // artifact omits, or a module URL left unstamped, fails in a browser here.
   assert.match(job(ci, 'test'), /bash scripts\/build-site\.sh _site\n +BROWSER_SMOKE_ROOT=_site npm run test:browser\n/);
+});
+
+// The site is assembled while the checks still run and deployed after them, so
+// these two jobs decide what reaches players. They are pinned line by line,
+// but for comments and the releases of the actions, and so are the settings
+// above the jobs, which hold for these two as well. With a ref or a repository
+// the checkout would take another commit than the one the checks ran on. A
+// step more could change the site after its assembly. Without the condition a
+// pull request would upload for Pages, and with always() a failed check would
+// not stop the deploy. Unless the numbers are compared, any other job could put
+// its own artifact in the place of the site. A failed check can be run again
+// for 30 days, and the deploy then takes the artifact of the first attempt: it
+// has to last as long.
+test('the site job assembles this commit\'s site on main alone, and the pages job deploys nothing else', () => {
+  const plain = (text) => text.replace(/^ *#.*\n/gm, '').replace(/^\n/gm, '')
+    .replace(/^( +uses: actions\/[\w-]+)@[0-9a-f]{40} # v[\d.]+$/gm, '$1');
+  assert.equal(plain(ci.slice(0, ci.indexOf('\njobs:\n'))), `name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-\${{ github.ref }}
+  cancel-in-progress: true
+`);
+  assert.equal(plain(job(ci, 'site')), `  site:
+    if: ${ON_MAIN}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      artifact: \${{ steps.upload.outputs.artifact_id }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node
+        with:
+          node-version: 24
+      - name: Assemble static site
+        run: bash scripts/build-site.sh _site
+      - name: Upload Pages artifact
+        id: upload
+        uses: actions/upload-pages-artifact
+        with:
+          path: _site
+          retention-days: 30
+`);
+  // The test above holds what it needs.
+  assert.equal(plain(job(ci, 'pages')).replace(/^    needs: .*\n/m, ''), `  pages:
+    if: ${ON_MAIN}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: \${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check that the artifact is the site job's
+        run: |
+          found="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" --jq '.artifacts[].id')"
+          echo "The site job uploaded $UPLOADED. The run holds $found."
+          test "$found" = "$UPLOADED"
+        env:
+          GH_TOKEN: \${{ github.token }}
+          UPLOADED: \${{ needs.site.outputs.artifact }}
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages
+`);
 });
 
 // The ways of passing a failed check that the tests below know, as they are
@@ -98,9 +175,11 @@ function gates(source = ci, load = workflow) {
   return found;
 }
 
-// Each text Pages waits for that holds a mask, with the masks it holds.
+// Each text Pages waits for that holds a mask, with the masks it holds. The
+// `||` in the site job's condition is none; conditions() holds it to that job.
 function masked(source, load) {
-  return gates(source, load).map(([name, text]) => [name, masks(text)]).filter(([, found]) => found.length > 0);
+  return gates(source, load).map(([name, text]) => [name, masks(text.replace(ON_MAIN, ''))])
+    .filter(([, found]) => found.length > 0);
 }
 
 // Every `if:` condition in the texts Pages waits for.
@@ -111,8 +190,9 @@ function conditions(source, load) {
 
 // A job Pages needs gates nothing once it cannot fail, so none of them, and
 // no workflow one of them calls, may hold a mask that masks() knows. Any
-// condition could skip a check: the only one is on the evidence upload after a
-// failure.
+// condition could skip a check: one is on the evidence upload after a failure,
+// the other on the site job, which checks nothing and without which nothing
+// deploys.
 //
 // This is a tripwire for those masks, not proof that a failed check fails
 // its job. It reads the workflows' text and runs nothing, so it cannot see a
@@ -125,7 +205,7 @@ function conditions(source, load) {
 // the scripts the jobs run, pin the checks that must be there.
 test('no job Pages needs passes a failed check in a way this test knows', () => {
   assert.deepEqual(masked(), [], 'a job Pages needs, or a workflow one of them calls, lets a failed check pass');
-  assert.deepEqual(conditions(), ['failure()'], 'a condition could skip a check, or run a step after one failed');
+  assert.deepEqual(conditions(), ['failure()', ON_MAIN], 'a condition could skip a check, or run a step after one failed');
 });
 
 // The test above reads the real workflows, where it finds nothing, as it
@@ -144,7 +224,7 @@ test('the gate reads the settings above the jobs, each job Pages needs and each 
     };
     const source = `name: CI\n${where === 'above' ? 'env:\n  C4_BROWSER_ERRORS: report\n' : ''}\njobs:\n`
       + `  check:\n${check('check')}  calls:\n    uses: ./.github/workflows/called.yml\n`
-      + '  pages:\n    needs: [check, calls]\n    uses: ./.github/workflows/pages.yml\n';
+      + '  pages:\n    needs: [check, calls]\n    runs-on: ubuntu-latest\n';
     return [masked(source, (name) => files[name]), conditions(source, (name) => files[name])];
   };
   const [none, found] = reads('nowhere');
@@ -231,26 +311,27 @@ test('each known way of passing a failed check is found in a step that uses it',
 });
 
 // Pages waits for CI's jobs alone, so nothing but CI's own pages job may be
-// able to deploy: pages.yml had a trigger of its own until 2026-09-08. A
+// able to deploy: until 2026-09-08 a workflow with a trigger of its own did. A
 // workflow that CI calls can also be run by hand, where a deploy job in it
 // would wait for nothing, and a second deploying job in CI would not wait
-// for the jobs beside it. One workflow stands apart from CI: CodeQL scans on
-// its own triggers (#141). A new workflow fails here until CI calls it or it
-// is put with that one.
-test('nothing but the pages job of CI can deploy the site', () => {
-  const deploys = /pages\.yml|pages: write|deploy-pages|upload-pages-artifact/;
-  const others = readdirSync(new URL('../.github/workflows/', import.meta.url))
-    .filter((name) => !['ci.yml', 'pages.yml'].includes(name)).sort();
+// for the jobs beside it. Nor may any job but the site job upload an artifact
+// named github-pages, or overwrite one: the pages job would refuse to deploy
+// it, and no release would get out. One workflow stands apart from CI: CodeQL
+// scans on its own triggers (#141). A new workflow fails here until CI calls
+// it or it is put with that one.
+test('nothing but the pages job of CI can deploy the site, and nothing but its site job upload it', () => {
+  const deploys = /pages: write|id-token: write|write-all|deploy-pages|upload-pages-artifact|github-pages|overwrite:/;
+  const others = readdirSync(new URL('../.github/workflows/', import.meta.url)).filter((name) => name !== 'ci.yml').sort();
   const called = gates().map(([name]) => name);
   assert.deepEqual(others.filter((name) => !called.includes(name)), ['codeql.yml'],
     'a workflow that CI does not call, and that this test does not know');
   for (const name of others) {
-    assert.doesNotMatch(workflow(name), deploys, `${name} could deploy the site, and Pages waits for none of its runs`);
+    assert.doesNotMatch(workflow(name), deploys, `${name} could deploy the site, or upload another`);
   }
   const jobs = [...ci.slice(ci.indexOf('\njobs:\n')).matchAll(/^  ([\w-]+):$/gm)].map(([, name]) => name);
   for (const [name, text] of [['above its jobs', ci.slice(0, ci.indexOf('\njobs:\n'))],
-    ...jobs.filter((name) => name !== 'pages').map((name) => [`the ${name} job`, job(ci, name)])]) {
-    assert.doesNotMatch(text, deploys, `ci.yml, ${name}, could deploy the site without waiting for the other jobs`);
+    ...jobs.filter((name) => !['site', 'pages'].includes(name)).map((name) => [`the ${name} job`, job(ci, name)])]) {
+    assert.doesNotMatch(text, deploys, `ci.yml, ${name}, could deploy the site without waiting for the other jobs, or upload another`);
   }
 });
 
