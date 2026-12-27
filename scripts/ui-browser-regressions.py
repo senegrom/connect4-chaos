@@ -344,6 +344,19 @@ def run(browser_name: str, executable: str | None = None):
                 while len(renewals) < 4 and time.monotonic() < deadline:
                     page.wait_for_timeout(50)
                 assert len(renewals) == 4, renewals
+                # On a page that matches the deploy the turn plays on, and the
+                # game stands where it stood. The message beside Reload, which
+                # pushed the board down, is gone.
+                context.unroute("**/build.json")
+                context.route("**/build.json", serve_build("old-build"))
+                page.evaluate("scrollTo({top: 120, behavior: 'instant'})")
+                assert page.evaluate("scrollY") > 100, "nothing to scroll"
+                game_top = "document.querySelector('#gamePanel').getBoundingClientRect().top"
+                stood = page.evaluate(game_top)
+                with page.expect_event("load"):
+                    page.locator("#reloadPageButton").click()
+                expect(page.locator(".cell.yellow")).to_have_count(1)
+                assert abs(page.evaluate(game_top) - stood) < 2, f"Reload moved the game: {stood}, {page.evaluate(game_top)}"
             context.close()
 
         # Every AI failure has a generic recovery route and announces its reason.

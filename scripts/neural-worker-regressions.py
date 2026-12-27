@@ -429,9 +429,8 @@ def run(browser_name, executable, real_model):
             page.locator('#downloadConfirmButton').tap()
         wait_for(page, "document.querySelector('#thinkingBarRow')?.hidden === false")
         assert page.evaluate('self.crossOriginIsolated && !window.sameLoad')
-        # Browsers open a page that has just been isolated at its top. A few
-        # pixels are WebKit's, whose layout moves for a frame.
-        wait_for(page, f"Math.abs({board_top} - {stood}) < 20 && document.activeElement.id === 'gameBoard'")
+        # Browsers open a page that has just been isolated at its top.
+        wait_for(page, f"Math.abs({board_top} - {stood}) < 2 && document.activeElement.id === 'gameBoard'")
         page.evaluate('window.sameLoad = true')
         for move in (2, 4):
             page.locator('#moveNowButton').tap()

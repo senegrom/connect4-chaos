@@ -1830,13 +1830,15 @@ function openSettingsAt(input) {
 // The round is saved after every move, so the reloaded page resumes it. The
 // request tells that page the player asked for the reload: on a neural turn
 // it plays on, where a reload after a crash waits for Retry (restoreSavedRound).
-// Its value is where the board stood on the screen: browsers open a page that
+// Its value is where the game stood on the screen: browsers open a page that
 // has just been isolated at its top, with half of the board below a phone's.
+// The panel, not the board: the message beside Reload pushes the board down,
+// and the reloaded page is without it.
 const RELOAD_REQUEST_KEY = 'connect4-chaos.reload-requested';
 function reloadPage() {
   elements.reloadPageButton.disabled = true;
   try {
-    globalThis.sessionStorage.setItem(RELOAD_REQUEST_KEY, String(elements.board.getBoundingClientRect().top));
+    globalThis.sessionStorage.setItem(RELOAD_REQUEST_KEY, String(elements.gamePanel.getBoundingClientRect().top));
   } catch { /* a neural turn then waits for Retry */ }
   void siteBuild.reload();
 }
@@ -2046,13 +2048,10 @@ if (!restoreSavedRound(savedRound, { resumeNeural: reloadRequest !== null })) {
   if (isAiGame() && state.currentPlayer === YELLOW) requestAiMove();
 }
 if (reloadRequest !== null) {
-  // The board where it stood, with the keyboard on it. Twice, because with
-  // reduced motion the opening layout takes a frame more to settle.
-  const place = () => globalThis.scrollBy({
-    top: elements.board.getBoundingClientRect().top - Number(reloadRequest), behavior: 'instant',
+  // The game where it stood, with the keyboard on the board.
+  globalThis.scrollBy({
+    top: elements.gamePanel.getBoundingClientRect().top - Number(reloadRequest), behavior: 'instant',
   });
-  place();
-  requestAnimationFrame(() => requestAnimationFrame(place));
   elements.board.focus({ preventScroll: true });
 }
 
