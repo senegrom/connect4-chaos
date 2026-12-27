@@ -429,13 +429,14 @@ const roundStore = createRoundStore({
  * Stores the round so a tab that crashes or reloads comes back to the same
  * board rather than an empty one. Keep a finished round only while its score
  * reversal is pending, so a reload can retry the same idempotent receipt.
+ * Returns whether storage took the round, for a reload to resume.
  */
 function saveRound() {
   if ((state.status !== 'playing' && !state.pendingScoreUndo) || state.history.length < 1) {
     clearRound();
-    return;
+    return false;
   }
-  roundStore.save({
+  return roundStore.save({
     version: ROUND_FORMAT,
     roundId: state.roundId,
     pendingScoreUndo: state.pendingScoreUndo,
@@ -486,8 +487,8 @@ function restoreSavedRound(stored, { resumeNeural = false } = {}) {
     if (state.config.opponent === 'neural' && !resumeNeural) {
       // A process kill never reaches the worker's error handler. Automatically
       // retrying this move on startup can crash Safari over and over again.
-      // A Reload the player pressed plays on, once: a crash during that move
-      // reloads without the request and stops here.
+      // A reload the player asked for plays on, once: a crash during that
+      // move reloads without the request and stops here.
       stopAiWithError('The page reloaded during the neural turn. Your board is restored. Retry to continue, or choose another opponent.');
     } else requestAiMove();
   }
@@ -1540,6 +1541,9 @@ async function runNeuralMove(request) {
       // The network's worker starts once its download is agreed, and the
       // question can stay open across a deploy.
       checkBuild: () => siteBuild.ensureCurrent(),
+      // Scores that are in this tab only would be lost.
+      canReload: () => !standingScoreWarning && saveRound(),
+      reload: () => reloadPage(),
       // A note from the search under way - the GPU failed, the network moved
       // to the CPU - keeps the estimate the search has reported, for the same
       // position. Each request starts with no liveSearch, so it keeps only its own.
@@ -1826,21 +1830,25 @@ function openSettingsAt(input) {
 // The round is saved after every move, so the reloaded page resumes it. The
 // request tells that page the player asked for the reload: on a neural turn
 // it plays on, where a reload after a crash waits for Retry (restoreSavedRound).
+// Its value is where the board stood on the screen: browsers open a page that
+// has just been isolated at its top, with half of the board below a phone's.
 const RELOAD_REQUEST_KEY = 'connect4-chaos.reload-requested';
 function reloadPage() {
   elements.reloadPageButton.disabled = true;
-  try { globalThis.sessionStorage.setItem(RELOAD_REQUEST_KEY, '1'); } catch { /* a neural turn then waits for Retry */ }
+  try {
+    globalThis.sessionStorage.setItem(RELOAD_REQUEST_KEY, String(elements.board.getBoundingClientRect().top));
+  } catch { /* a neural turn then waits for Retry */ }
   void siteBuild.reload();
 }
 
-/** True once, on the page that Reload loaded. */
+/** The request, once, on the page that reloadPage loaded; otherwise null. */
 function takeReloadRequest() {
   try {
-    const requested = globalThis.sessionStorage.getItem(RELOAD_REQUEST_KEY) !== null;
+    const request = globalThis.sessionStorage.getItem(RELOAD_REQUEST_KEY);
     globalThis.sessionStorage.removeItem(RELOAD_REQUEST_KEY);
-    return requested;
+    return request;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -2032,13 +2040,25 @@ const savedRound = roundStore.read();
 startRound(savedRound?.config ?? state.config, { collapseSettings: state.gameFirstLayout, initializing: true });
 // Taken whether or not the round restores: a request left behind would let a
 // later crash on a neural turn retry that turn by itself.
-if (!restoreSavedRound(savedRound, { resumeNeural: takeReloadRequest() })) {
+const reloadRequest = takeReloadRequest();
+if (!restoreSavedRound(savedRound, { resumeNeural: reloadRequest !== null })) {
   saveRound();
   if (isAiGame() && state.currentPlayer === YELLOW) requestAiMove();
 }
+if (reloadRequest !== null) {
+  // The board where it stood, with the keyboard on it. Twice, because with
+  // reduced motion the opening layout takes a frame more to settle.
+  const place = () => globalThis.scrollBy({
+    top: elements.board.getBoundingClientRect().top - Number(reloadRequest), behavior: 'instant',
+  });
+  place();
+  requestAnimationFrame(() => requestAnimationFrame(place));
+  elements.board.focus({ preventScroll: true });
+}
 
 // Asks for the cross-origin isolation that multi-threaded WebAssembly
-// needs, which on this host takes a service worker and one reload. It runs
-// last and its failure changes nothing: without it the neural opponent
-// simply evaluates on a single thread, as it always has.
+// needs, which on this host takes a service worker and one reload (the next
+// visit, or runNeuralMove's). It runs last and its failure changes nothing:
+// without it the neural opponent simply evaluates on a single thread, as it
+// always has.
 void enableCrossOriginIsolation().catch(() => {});

@@ -45,6 +45,7 @@ export function createRoundStore({
       // tab's game; only a tab with no recovery entry uses the shared save.
       return parse(saved === null ? read(sharedStorage) : saved);
     },
+    /** Returns whether both copies were stored. */
     save(round) {
       const value = JSON.stringify(round);
       const failures = [write(tabStorage, value), write(sharedStorage, value)];
@@ -66,6 +67,7 @@ export function createRoundStore({
         warnedRound = round.roundId;
         warn(`The round could not be saved: browser storage is full (${value.length} characters). A reload will start a new round.`);
       }
+      return !failures[0] && !failures[1];
     },
     clear(roundId) {
       write(tabStorage, 'null');

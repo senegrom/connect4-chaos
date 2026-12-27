@@ -503,18 +503,24 @@ Easy, Medium and Hard on 6×7, 16 simulations took 11.0 calls a move instead of
 15.9, 31% fewer (266 moves, measured 2026-12-22): from 20% against Easy in
 classic to 38% against Hard.
 
-Batching is a GPU win only: WebAssembly is already busy with one position,
-and a batch there merely makes a single call block that much longer. What
-helps a phone is threads, and multi-threaded WebAssembly needs
-SharedArrayBuffer, which only a cross-origin isolated page gets - declared
-by headers GitHub Pages does not send. `cross-origin-isolation-worker.js`
-is a service worker that adds them to what it serves, so a returning
-visitor's page is isolated and inference spreads over four threads: one
-position costs 410 ms on one thread and about 167 ms on four, so a move of
-the minimum 16 simulations takes at most about 3 s instead of 7. It is
-registered
-without a reload, so the visit that installs it is never interrupted.
-`?coi=off` removes it and keeps it off on later visits, until `?coi=on`.
+Batching is a GPU win only: WebAssembly is already busy with one position, and
+a batch there merely makes a single call block that much longer. What helps a
+phone is threads, and multi-threaded WebAssembly needs SharedArrayBuffer,
+which only a cross-origin isolated page gets - declared by headers GitHub
+Pages does not send. `cross-origin-isolation-worker.js` is a service worker
+that adds them to what it serves, so a returning visitor's page is isolated
+and inference spreads over four threads: one position costs 410 ms on one
+thread and about 167 ms on four, so a move of the minimum 16 simulations takes
+at most about 3 s instead of 7. It is registered without a reload, so the
+visit that installs it is not interrupted. Only the neural opponent needs the
+threads: a player who agrees to its download on that visit is told of one
+reload that comes with it, and the round stays as it is. In WebKit on an Apple
+M1 a move then came after 4.0 to 4.9 s instead of 7.6 to 9.8, and the first
+one, with the download and the reload, after 14 to 16 s instead of 18 to 22
+(measured 2026-12-27). The page does not ask for that where the network can
+run on a GPU, where the browser would still not isolate it, or where a reload
+would lose the round or the scores. `?coi=off` removes the worker and keeps it
+off on later visits, until `?coi=on`.
 
 `neural/search_quality.py` produces this table.
 

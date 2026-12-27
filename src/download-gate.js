@@ -36,7 +36,8 @@ export function formatBytes(bytes) {
   return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
 }
 
-function remembered(id) {
+/** Whether the player has agreed to this download, now or on an earlier visit. */
+export function downloadAgreed(id) {
   try {
     return localStorage.getItem(CONSENT_PREFIX + id) === 'yes';
   } catch {
@@ -59,7 +60,7 @@ let activeDialog = null;
 export function requestDownload({ id, title, description, bytes, persistence = null, signal }) {
   if (signal?.aborted) return Promise.resolve(false);
   const elements = ui();
-  if (!elements || remembered(id)) return Promise.resolve(true);
+  if (!elements || downloadAgreed(id)) return Promise.resolve(true);
   activeDialog?.();
   elements.title.textContent = title;
   elements.message.textContent = description;

@@ -45,6 +45,7 @@ NEURAL_STUB = """
 let phase = 'idle';
 export const DOWNLOAD_BYTES = { model: 1, runtime: 1 };
 export const neuralLoadState = () => phase;
+export const reloadAddsThreads = async () => false;
 export const invalidateNeuralNetwork = () => { phase = 'idle'; };
 export const cancelNeuralLoad = () => { phase = 'idle'; window.cancelledLoads = (window.cancelledLoads || 0) + 1; };
 export const simulationsFor = () => 75;

@@ -86,9 +86,11 @@ Every initial round is saved before an AI opening move. Startup restores a saved
 round before launching AI work. If it is the neural opponent's turn, the restored
 board waits for Retry, Undo or another opponent. This deliberately breaks the
 automatic reload/retry/crash loop without changing the position or game history.
-The one exception is the Reload a page offers once a deploy has left it behind:
-the page that Reload loads plays the neural turn on, once, and a crash during
-that move reloads into the waiting board as before.
+The exceptions are the two reloads a player asks for: Reload on a page a deploy
+has left behind, and the one that comes with the first yes to the download, for
+the threads (NEURAL_CHAOS.md). The page they load plays the neural turn on, once,
+where the player was on the page, and a crash during that move reloads into the
+waiting board as before.
 
 ## Tests
 
@@ -97,6 +99,8 @@ that move reloads into the waiting board as before.
 - `node --test tests/neural-memory.test.js tests/neural-reload.test.js`:
   mobile backend policy, each session's options and the WebAssembly thread
   count, resource lifetime, streaming and repeatable restoration.
+- `node --test tests/neural-first-visit.test.js`: when the first yes to the
+  download reloads the page, and when it must not.
 - `node --test tests/neural-budget.test.js tests/neural-assets.test.js`: the
   search budget and each backend's minimum, Move now, the GPU fallback, and a
   start whose runtime files fail to arrive, with the one-node session run on
@@ -104,9 +108,9 @@ that move reloads into the waiting board as before.
 - `python scripts/neural-worker-regressions.py --browser chromium --real-model`
 - `python scripts/neural-worker-regressions.py --browser webkit --real-model`
 
-The browser suite includes controlled synchronous worker stalls as well as an
-unmocked load, warm-up and inference of the released model, downloaded the way
-the page downloads it, on the vendored runtime.
+The browser suite includes controlled synchronous worker stalls, a first visit
+with its reload, and an unmocked load, warm-up and inference of the released
+model, downloaded the way the page downloads it, on the vendored runtime.
 Both browser jobs run in the existing Browser regressions workflow on pushes.
 WebKit automation is not a physical iPhone installation test or a hardware-GPU
 benchmark. A real-device check is still required for home-screen installation.

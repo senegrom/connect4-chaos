@@ -1,14 +1,15 @@
 // Neural request orchestration is separate from board rendering and rules.
 import { DOWNLOAD_BYTES, cancelNeuralLoad, loadNeuralNetwork, neuralLoadState,
-  recordSearch, simulationsFor, invalidateNeuralNetwork } from './neural-client.js';
+  recordSearch, reloadAddsThreads, simulationsFor, invalidateNeuralNetwork } from './neural-client.js';
 import { bestAction, searchPosition } from './neural-search.js';
 import { minimumSimulations, searchOverran } from './neural-runtime.js';
 import { immediateWinningActions } from './engine.js';
-import { requestDownload, showDownloadProgress } from './download-gate.js';
+import { downloadAgreed, requestDownload, showDownloadProgress } from './download-gate.js';
 import { waitFor } from './async-control.js';
 
+/** `canReload` says whether a reload would lose nothing; `reload` reloads the page into this same turn. */
 export async function runNeuralRequest(request, {
-  isCurrent, onSearch, onFraction, shouldStop, finish, fail, checkBuild = async () => {},
+  isCurrent, onSearch, onFraction, shouldStop, finish, fail, checkBuild = async () => {}, canReload = () => false, reload,
 }) {
   const signal = request.controller.signal;
   const stale = () => signal.aborted || !isCurrent();
@@ -33,14 +34,31 @@ export async function runNeuralRequest(request, {
     }
     if (neuralLoadState() !== 'ready') {
       if (neuralLoadState() === 'idle') {
+        // Without a GPU a first visit would spend about twice as long on
+        // every move of the round as the next one, for want of threads. One
+        // reload gives it them, and the player agrees to that together with
+        // the download - so once, as the answer is remembered.
+        const id = 'neural-opponent';
+        const reloadHelps = async () => canReload() && await reloadAddsThreads();
+        const reloads = !downloadAgreed(id) && await reloadHelps()
+          && !downloadAgreed(id);     // agreed to in another window meanwhile: nobody is asked here
+        if (stale()) return;
         const agreed = await requestDownload({
-          id: 'neural-opponent', title: 'Neural opponent', signal,
-          description: 'The neural opponent is a trained network plus a search. Playing it needs a download of the network and its runtime.',
+          id, title: 'Neural opponent', signal,
+          description: `The neural opponent is a trained network plus a search. Playing it needs a download of the network and its runtime.${reloads
+            ? ' The page reloads once first, so that the AI can think faster. Your round stays as it is.' : ''}`,
           bytes: DOWNLOAD_BYTES.model + DOWNLOAD_BYTES.runtime,
         });
         if (stale()) return;
         if (!agreed) {
           fail('The neural opponent needs a download. Choose Download when asked, or pick another opponent.');
+          return;
+        }
+        // Not where the browser kept no answer: the reloaded page would ask,
+        // and reload, again. Nor once the connection has gone, which it can
+        // while the question is open: the reload would fail, and no move come.
+        if (reloads && downloadAgreed(id) && await reloadHelps()) {
+          if (!stale()) reload();
           return;
         }
         // The worker the network starts in loads its modules from the site as
