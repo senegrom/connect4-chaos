@@ -103,12 +103,11 @@ RECORD_REPEATS = """() => {
 
 
 # The scroll position once the page has come to rest: no transition is
-# running and three frames in a row find the same position. The page opens
-# with transitions of its own (under reduced motion every property takes 1 ms
-# to change), and WebKit brings a focused element into view only in the frame
-# after focus() returns. Either can end frames later, and when the page above
-# the viewport gets shorter WebKit keeps what is in view where it is and moves
-# the scroll position instead. null: no rest within 600 frames.
+# running and three frames in a row find the same position. A transition of the
+# page's own can still be running, and WebKit brings a focused element into view
+# only in the frame after focus() returns. Either can end frames later, and when
+# the page above the viewport gets shorter WebKit keeps what is in view where it
+# is and moves the scroll position instead. null: no rest within 600 frames.
 SETTLED_SCROLL = """() => new Promise((resolve) => {
   let last = null;
   let steady = 0;
@@ -339,8 +338,8 @@ def run(browser_name: str, executable: str | None):
             assert button.get_attribute("title") == offer, button.get_attribute("title")
             button.click()
             assert button.is_disabled() and button.text_content() == "Moving…", button.text_content()
-            # Readable while it waits, once its fade has run (reduced motion
-            # shortens it to 1 ms, but keeps it), and promising no move at once.
+            # Readable while it waits, once any fade has run, and promising no
+            # move at once.
             wait_for(page, "document.querySelector('#moveNowButton').getAnimations().length === 0")
             assert float(page.evaluate("getComputedStyle(document.querySelector('#moveNowButton')).opacity")) >= 0.75
             waiting = "The AI moves once its search has its minimum"

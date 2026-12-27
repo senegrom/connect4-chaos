@@ -21,7 +21,7 @@ const mapStorage = (data) => ({
   removeItem: (key) => data.delete(key),
 });
 // Two loads of a page share a ledger when given the same scoreStore.
-function page(config, data = new Map(), tabData = new Map(), { scoreStore = createScoreStore({ indexedDB: null }), boardTop = 0 } = {}) {
+function page(config, data = new Map(), tabData = new Map(), { scoreStore = createScoreStore({ indexedDB: null }), panelTop = 0 } = {}) {
   const state = { config: engine.normalizeConfig(config), scores: { 1: 0, 2: 0, draw: 0 },
     history: [], version: 0, gameFirstLayout: false, touchHintDismissed: false };
   const aiCalls = [];
@@ -48,9 +48,8 @@ function page(config, data = new Map(), tabData = new Map(), { scoreStore = crea
     sessionStorage: mapStorage(tabData),
     roundStore: storage.createRoundStore({ sharedStorage: () => mapStorage(data), tabStorage: () => mapStorage(tabData) }),
     // The stale page's Reload button; the reload itself is the next page().
-    elements: { reloadPageButton: {}, board: { focus: () => placed.push('focus'), getBoundingClientRect: () => ({ top: boardTop }) } },
-    siteBuild: { reload: async () => {} }, scrollBy: ({ top }) => { placed.push(top); boardTop -= top; },
-    requestAnimationFrame: (frame) => frame(),
+    elements: { reloadPageButton: {}, gamePanel: { getBoundingClientRect: () => ({ top: panelTop }) }, board: { focus: () => placed.push('focus') } },
+    siteBuild: { reload: async () => {} }, scrollBy: ({ top }) => placed.push(top),
     // Startup asks for cross-origin isolation; there is no page here to
     // isolate, and whether it succeeds changes nothing about the round.
     enableCrossOriginIsolation: async () => false,
@@ -157,15 +156,15 @@ test('human turns restore normally and other AI opponents still resume automatic
 // instead, as if it had crashed, and went on only after a press of Retry.
 test('after Reload a neural turn plays on, once; after a crash it still waits', async () => {
   const config = { opponent: 'neural', startingPlayer: 1 };
-  const stale = page(config, undefined, undefined, { boardTop: 271 });
+  const stale = page(config, undefined, undefined, { panelTop: 12 });
   await stale.drop(3);
   assert.deepEqual(stale.aiCalls, [1], 'the AI is to move');
   stale.state.aiError = RELOAD_MESSAGE;
   stale.context.reloadPage();
-  const reloaded = page(config, stale.data, stale.tabData, { boardTop: 421 });
+  const reloaded = page(config, stale.data, stale.tabData, { panelTop: 162 });
   assert.deepEqual(reloaded.aiCalls, [1], 'the neural move goes on');
   assert.equal(reloaded.state.aiError, null);
-  assert.deepEqual(reloaded.placed, [150, 0, 'focus'], 'the board is where it stood, and has the focus');
+  assert.deepEqual(reloaded.placed, [150, 'focus'], 'the game is where it stood, with the focus on the board');
   // A crash during that move reloads the page again, without the request.
   const crashed = page(config, stale.data, stale.tabData);
   assert.deepEqual(crashed.aiCalls, []);
