@@ -26,6 +26,8 @@ export function minimumSimulations(network) { return Math.max(16, 8 * (network?.
 export function simulationsFor() { return 128; }
 export function recordSearch(network, elapsed, count) { network.perEvaluation = elapsed / count; }
 export function searchOverran() { return false; }
+export function wasmThreads(isolated, cores) { return isolated ? Math.max(1, Math.min(4, (cores || 1) - 1)) : 1; }
+export async function chooseProvider() { return 'wasm'; }
 const output = () => ({policy:new Float32Array(13),value:new Float32Array(3),q:new Float32Array(39)});
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function loadNeuralNetwork({onProgress, onBackend, onBackendFailure, onFallbackProgress}) {
@@ -395,6 +397,52 @@ def run(browser_name, executable, real_model):
         finally:
             context.close()
 
+        # A first visit, which every other scenario skips by blocking service
+        # workers or agreeing beforehand: the worker that isolates the page is
+        # too late for it, so the yes to the download reloads the page, once,
+        # and the round goes on with several threads to run on.
+        context = browser.new_context(service_workers='allow', viewport={'width': 390, 'height': 844},
+                                      is_mobile=True, has_touch=True, reduced_motion='reduce')
+        context.add_init_script("""
+          if (location.protocol === 'http:' && !localStorage.getItem('connect4-chaos.settings.v1')) {
+            localStorage.setItem('connect4-chaos.settings.v1', JSON.stringify({opponent:'neural', startingPlayer:1}));
+          }
+        """)
+        page = context.new_page()
+        page.goto(url)
+        wait_for(page, '!!navigator.serviceWorker.controller')
+        assert page.evaluate('self.crossOriginIsolated') is False
+        page.evaluate('window.sameLoad = true')
+        page.locator('#cell-5-2').tap()
+        page.locator('#downloadCancelButton').tap()
+        wait_for(page, "document.querySelector('#aiRecovery').hidden === false")
+        assert page.evaluate('window.sameLoad'), 'Not now reloaded the page'
+        page.locator('#retryAiButton').tap()
+        question = page.locator('#downloadMessage')
+        page.locator('#downloadConfirmButton').wait_for()
+        assert 'reloads' in question.text_content(), question.text_content()
+        page.evaluate("scrollTo({top: 150, behavior: 'instant'})")
+        board_top = "document.querySelector('#gameBoard').getBoundingClientRect().top"
+        stood = page.evaluate(board_top)
+        assert page.evaluate('scrollY') > 100, 'nothing to scroll'
+        with page.expect_navigation():
+            page.locator('#downloadConfirmButton').tap()
+        wait_for(page, "document.querySelector('#thinkingBarRow')?.hidden === false")
+        assert page.evaluate('self.crossOriginIsolated && !window.sameLoad')
+        # Browsers open a page that has just been isolated at its top. A few
+        # pixels are WebKit's, whose layout moves for a frame.
+        wait_for(page, f"Math.abs({board_top} - {stood}) < 20 && document.activeElement.id === 'gameBoard'")
+        page.evaluate('window.sameLoad = true')
+        for move in (2, 4):
+            page.locator('#moveNowButton').tap()
+            wait_for(page, "document.querySelector('#statusText').textContent === 'Red to move'")
+            assert f'Move {move} ' in page.locator('#moveInfo').text_content()
+            assert 'red' in page.locator('#cell-5-2').get_attribute('class'), 'the round changed'
+            page.locator('#cell-5-4').tap()
+        assert page.evaluate('window.sameLoad'), 'a second reload'
+        print(f'PASS [{browser_name}] the first yes to the download reloads once, into the same round, isolated', flush=True)
+        context.close()
+
         if real_model:
             server.runtime_fixture = False
             context = browser.new_context(service_workers='block', 
@@ -419,7 +467,7 @@ def run(browser_name, executable, real_model):
             # The same, on a page the isolation worker has made cross-origin
             # isolated: WebAssembly gets its threads, and the model - from
             # another origin - is fetched through the worker, which must pass
-            # it through untouched. Every other run blocks service workers.
+            # it through untouched. The run above blocks service workers.
             context = browser.new_context(service_workers='allow')
             context.add_init_script("""
               if (location.protocol === 'http:' && !localStorage.getItem('connect4-chaos.settings.v1')) {

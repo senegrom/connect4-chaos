@@ -3,13 +3,15 @@
 // The headers come from a service worker (../cross-origin-isolation-worker.js)
 // because this host cannot send them. The first visit registers it without
 // interrupting play; the next navigation can use several neural evaluation
-// threads. Every failure here is silent and harmless:
+// threads. That is the next visit, or the reload a player agrees to with the
+// neural download (neural-app.js). Every failure here is silent and harmless:
 // without isolation it simply runs on one thread, as it always has.
 
 const ATTEMPTED = 'connect4-chaos.coi-attempted';
 const OPTED_OUT = 'connect4-chaos.coi-off';
 const WORKER_URL = new URL('../cross-origin-isolation-worker.js', import.meta.url);
 const WORKER_SCOPE = new URL('../', import.meta.url);
+const PAGE_TIMEOUT_MS = 3_000;
 
 async function unregisterIsolationWorker() {
   const registrations = await navigator.serviceWorker?.getRegistrations?.() ?? [];
@@ -60,13 +62,33 @@ export async function enableCrossOriginIsolation() {
     return false;                     // storage unavailable; stay on one thread
   }
   try {
-    // Registered, never reloaded. Isolation is decided when a page is
-    // navigated to, so this visit keeps running on one thread and the next
-    // one starts isolated - which is worth more than interrupting whatever
+    // Registered, not reloaded. Isolation is decided when a page is
+    // navigated to, so this page keeps running on one thread and the next
+    // load starts isolated - which is worth more than interrupting whatever
     // is on the board to gain it a few seconds earlier.
     await navigator.serviceWorker.register(WORKER_URL, { scope: WORKER_SCOPE.href });
   } catch {
     // Registration refused (private window, policy, an unsupported browser).
   }
   return false;
+}
+
+/**
+ * Whether a reload would isolate this page. Asks for the page as the reload
+ * would: with the service worker in place the answer carries its headers,
+ * and a site out of reach, where a reload would lose the page, gives none.
+ */
+export async function reloadIsolates() {
+  // Undefined in a browser that cannot isolate a page. In a frame, only the
+  // page around it can.
+  if (globalThis.crossOriginIsolated !== false || globalThis.top !== globalThis.self) return false;
+  try {
+    const page = await fetch(globalThis.location.href, {
+      cache: 'no-cache', signal: AbortSignal.timeout?.(PAGE_TIMEOUT_MS),
+    });
+    return page.ok && page.headers.get('Cross-Origin-Opener-Policy') === 'same-origin'
+      && page.headers.get('Cross-Origin-Embedder-Policy') === 'require-corp';
+  } catch {
+    return false;
+  }
 }

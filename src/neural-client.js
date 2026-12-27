@@ -3,6 +3,8 @@
 // The watchdog lives on the PAGE so even a synchronous WASM stall is killable.
 import { throwIfAborted, waitFor } from './async-control.js';
 import { gpuGuard, preferNeuralWasm } from './neural-gpu-guard.js';
+import { chooseProvider, wasmThreads } from './neural-runtime.js';
+import { reloadIsolates } from './cross-origin-isolation.js';
 export { DOWNLOAD_BYTES, recordSearch, simulationsFor } from './neural-runtime.js';
 
 export function createNeuralClient({
@@ -20,6 +22,7 @@ export function createNeuralClient({
 } = {}) {
   let current = null;
   let nextId = 0;
+  const mayUseWebgpu = () => allowWebgpu && !guard.avoided();
 
   function retainIdle(target) {
     clearTimeout(target.idleTimer);
@@ -132,7 +135,7 @@ export function createNeuralClient({
     });
     target.worker.addEventListener('messageerror', () => discard(target,
       new Error('Unreadable neural worker message. Retry to restart it.'), true));
-    target.ready = call(target, 'load', { allowWebgpu: allowWebgpu && !guard.avoided() }, downloadStallMs).then((info) => {
+    target.ready = call(target, 'load', { allowWebgpu: mayUseWebgpu() }, downloadStallMs).then((info) => {
       if (target.dead) throw new DOMException('Cancelled', 'AbortError');
       target.backend = info.backend;
       target.network = {
@@ -167,6 +170,16 @@ export function createNeuralClient({
       if (!current || (network && current.network !== network)) return;
       discard(current);
     },
+    /**
+     * Whether a reload would give the network more threads: not on a GPU, and
+     * only where it isolates the page (cross-origin-isolation.js).
+     */
+    async reloadAddsThreads() {
+      const cores = globalThis.navigator?.hardwareConcurrency;
+      return wasmThreads(globalThis.crossOriginIsolated, cores) < wasmThreads(true, cores)
+        && await chooseProvider({ allowWebgpu: mayUseWebgpu() }) === 'wasm'
+        && reloadIsolates();
+    },
     // A caller that gives up - a hidden tab, Undo, a new round - only stops
     // waiting; the download goes on. The model is cached only once it has
     // arrived whole, and a gzip body cannot resume, so ending the worker
@@ -189,3 +202,4 @@ export const neuralLoadState = () => client.state();
 export const cancelNeuralLoad = () => client.cancel();
 export const invalidateNeuralNetwork = (network) => client.invalidate(network);
 export const loadNeuralNetwork = (options) => client.load(options);
+export const reloadAddsThreads = () => client.reloadAddsThreads();

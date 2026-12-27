@@ -21,12 +21,13 @@ const mapStorage = (data) => ({
   removeItem: (key) => data.delete(key),
 });
 // Two loads of a page share a ledger when given the same scoreStore.
-function page(config, data = new Map(), tabData = new Map(), { scoreStore = createScoreStore({ indexedDB: null }) } = {}) {
+function page(config, data = new Map(), tabData = new Map(), { scoreStore = createScoreStore({ indexedDB: null }), boardTop = 0 } = {}) {
   const state = { config: engine.normalizeConfig(config), scores: { 1: 0, 2: 0, draw: 0 },
     history: [], version: 0, gameFirstLayout: false, touchHintDismissed: false };
   const aiCalls = [];
   const released = [];
   const warnings = [];
+  const placed = [];
   const context = { ...engine, ...storage, state,
     resultId: () => `round-${++nextId}`, populateSettingsForm() {}, renderAll() {}, setSettingsExpanded() {},
     renderGuidance() {}, renderStatus() {}, renderActions() {}, showResultDialog() {},
@@ -47,14 +48,16 @@ function page(config, data = new Map(), tabData = new Map(), { scoreStore = crea
     sessionStorage: mapStorage(tabData),
     roundStore: storage.createRoundStore({ sharedStorage: () => mapStorage(data), tabStorage: () => mapStorage(tabData) }),
     // The stale page's Reload button; the reload itself is the next page().
-    elements: { reloadPageButton: {} }, siteBuild: { reload: async () => {} },
+    elements: { reloadPageButton: {}, board: { focus: () => placed.push('focus'), getBoundingClientRect: () => ({ top: boardTop }) } },
+    siteBuild: { reload: async () => {} }, scrollBy: ({ top }) => { placed.push(top); boardTop -= top; },
+    requestAnimationFrame: (frame) => frame(),
     // Startup asks for cross-origin isolation; there is no page here to
     // isolate, and whether it succeeds changes nothing about the round.
     enableCrossOriginIsolation: async () => false,
   };
   vm.createContext(context);
   vm.runInContext([controller, perform, reload, boot].join('\n'), context);
-  return { state, data, tabData, aiCalls, released, warnings, context,
+  return { state, data, tabData, aiCalls, released, warnings, placed, context,
     drop: (column) => context.performAction({ type: 'drop', column }) };
 }
 
@@ -128,7 +131,7 @@ test('a neural reload preserves a rotated board, repetition history and Undo sna
     state.repetitionCounts.set(engine.positionKey(state.board, state.currentPlayer, 4, true), 1);
     first.context.pushSnapshot();
   }
-  first.context.saveRound();
+  assert.equal(first.context.saveRound(), true, 'a reload resumes it');
   const history = JSON.stringify(state.history);
   const restored = page(config, first.data, first.tabData);
   assert.deepEqual(restored.aiCalls, []);
@@ -154,17 +157,19 @@ test('human turns restore normally and other AI opponents still resume automatic
 // instead, as if it had crashed, and went on only after a press of Retry.
 test('after Reload a neural turn plays on, once; after a crash it still waits', async () => {
   const config = { opponent: 'neural', startingPlayer: 1 };
-  const stale = page(config);
+  const stale = page(config, undefined, undefined, { boardTop: 271 });
   await stale.drop(3);
   assert.deepEqual(stale.aiCalls, [1], 'the AI is to move');
   stale.state.aiError = RELOAD_MESSAGE;
   stale.context.reloadPage();
-  const reloaded = page(config, stale.data, stale.tabData);
+  const reloaded = page(config, stale.data, stale.tabData, { boardTop: 421 });
   assert.deepEqual(reloaded.aiCalls, [1], 'the neural move goes on');
   assert.equal(reloaded.state.aiError, null);
+  assert.deepEqual(reloaded.placed, [150, 0, 'focus'], 'the board is where it stood, and has the focus');
   // A crash during that move reloads the page again, without the request.
   const crashed = page(config, stale.data, stale.tabData);
   assert.deepEqual(crashed.aiCalls, []);
+  assert.deepEqual(crashed.placed, [], 'the browser finds the place itself');
   assert.match(crashed.state.aiError, /The page reloaded during the neural turn/);
 });
 
@@ -340,9 +345,9 @@ test('a save that no longer fits drops this round\'s stale copy and warns once',
   const tab = limited(200), shared = limited(200), warnings = [];
   const store = storage.createRoundStore({ tabStorage: tab.storage, sharedStorage: shared.storage,
     warn: (message) => warnings.push(message) });
-  store.save({ roundId: 'long-round', moves: 'x' });
+  assert.equal(store.save({ roundId: 'long-round', moves: 'x' }), true);
   assert.equal(store.read().roundId, 'long-round');
-  store.save({ roundId: 'long-round', moves: 'x'.repeat(500) });
+  assert.equal(store.save({ roundId: 'long-round', moves: 'x'.repeat(500) }), false);
   assert.equal(store.read(), null, 'a reload must not resume the older position');
   assert.equal(tab.data.get(storage.ROUND_KEY), 'null', 'nor fall back to another tab\'s round');
   assert.equal(shared.data.has(storage.ROUND_KEY), false);
@@ -375,7 +380,7 @@ test('a full shared copy alone neither loses the round nor says it will', () => 
     setItem() { throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); } });
   const store = storage.createRoundStore({ tabStorage: () => mapStorage(tab), sharedStorage: full,
     warn: (message) => warnings.push(message) });
-  store.save({ roundId: 'round', moves: 'x'.repeat(500) });
+  assert.equal(store.save({ roundId: 'round', moves: 'x'.repeat(500) }), false, 'nor would it keep an answer');
   assert.deepEqual(warnings, []);
   assert.equal(store.read().roundId, 'round');
 });
@@ -384,7 +389,8 @@ test('round recovery tolerates blocked storage and only clears its own shared sa
   const data = new Map();
   const blocked = () => { throw new DOMException('Storage blocked', 'SecurityError'); };
   const store = storage.createRoundStore({ sharedStorage: () => mapStorage(data), tabStorage: blocked });
-  store.save({ roundId: 'other-round' });
+  // Without this tab's storage a reload could not be told to play on either.
+  assert.equal(store.save({ roundId: 'other-round' }), false);
   store.clear('finished-round');
   assert.equal(store.read().roundId, 'other-round');
   store.clear('other-round');

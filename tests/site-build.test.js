@@ -168,6 +168,7 @@ test('the neural worker starts only after a check that follows its download ques
     const events = [];
     const neuralContext = vm.createContext({ DOWNLOAD_BYTES: { model: 1, runtime: 1 },
       immediateWinningActions: () => [], neuralLoadState: () => 'idle', waitFor: (promise) => promise,
+      downloadAgreed: () => true,
       async requestDownload() {
         events.push('question');
         // Answered minutes later, after whatever the site did meanwhile.

@@ -59,10 +59,11 @@ function page(config, data = new Map(), tabData = new Map()) {
     exactResultText: { textContent: '' },
     selectedColumnStatus: { textContent: '' },
     reloadPageButton: {},
+    board: { focus() {}, getBoundingClientRect: () => ({ top: 0 }) },
     boardFrame: { classList: { add() {}, remove() {} } },
   };
   const context = { ...engine, ...storage, ...analysis, evaluateBoard, RELOAD_MESSAGE, state, elements,
-    AbortController, document: { hidden: false },
+    AbortController, document: { hidden: false }, scrollBy() {}, requestAnimationFrame() {},
     // What app.js imports round-storage.js's snapshot functions as.
     snapshotRound: storage.makeSnapshot, restoreRoundSnapshot: storage.restoreSnapshot,
     resultId: () => `round-${++nextId}`, populateSettingsForm() {}, setSettingsExpanded() {}, renderGuidance() {},
