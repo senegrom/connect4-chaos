@@ -221,11 +221,68 @@ jobs:
   chaos-prefix:
     uses: ./.github/workflows/verify-perfect-chaos-prefix.yml
 
-  pages:
-    needs: [test, search, neural-strength, training-regressions, native-concurrency, native-portability, browser-regressions, security-regressions, strategy-proof, classic-policies, chaos-prefix]
+  # The site, assembled beside the checks, so that it is ready when the last of
+  # them has passed. The pages job below waits for all of them, and nothing but
+  # that job publishes it.
+  site:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact_id }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Assemble static site
+        # The same script assembles the site for the browser smoke in the test
+        # job, so the smoke loads exactly the files this artifact publishes.
+        run: bash scripts/build-site.sh _site
+
+      - name: Upload Pages artifact
+        id: upload
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site
+          # A run's failed jobs can be run again for 30 days. This job is then
+          # left alone, so the deploy needs its artifact for as long; the
+          # action's default is one day.
+          retention-days: 30
+
+  pages:
+    needs: [test, search, neural-strength, training-regressions, native-concurrency, native-portability, browser-regressions, security-regressions, strategy-proof, classic-policies, chaos-prefix, site]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      contents: read
       pages: write
       id-token: write
-    uses: ./.github/workflows/pages.yml
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Check that the artifact is the site job's
+        # The deploy takes the run's artifact by its name, whichever job
+        # uploaded it, so a package that a check installs could put its own in
+        # the place of the site. The action cannot yet be told which one to take
+        # (actions/deploy-pages#338), so this compares their numbers first.
+        run: |
+          found="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" --jq '.artifacts[].id')"
+          echo "The site job uploaded $UPLOADED. The run holds $found."
+          test "$found" = "$UPLOADED"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPLOADED: ${{ needs.site.outputs.artifact }}
+
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

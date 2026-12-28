@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Assembles the static site GitHub Pages publishes, into _site or the
 # directory named by the first argument, whose name must start with _site.
-# The Pages workflow and the CI browser smoke both run this, so the smoke
-# loads exactly the files that deploy: a file the site fetches but this list
+# CI's site job and its browser smoke both run this, so the smoke loads
+# exactly the files that deploy: a file the site fetches but this list
 # forgets fails the smoke rather than returning 404 only on the live site.
 set -euo pipefail
 
@@ -36,7 +36,7 @@ fi
 # Content-Security-Policy and assets/neural/model.json are the checkout's,
 # which the stamping below leaves alone: tests/pwa-installation.test.js and
 # tests/neural-assets.test.js check them, and CI runs those tests before it
-# builds.
+# deploys.
 test -f "$site/icons/connect4-chaos-180.png"
 # Without this the page cannot become cross-origin isolated and the
 # neural opponent silently drops to a single WebAssembly thread.

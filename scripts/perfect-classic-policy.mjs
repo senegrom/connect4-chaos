@@ -182,7 +182,6 @@ export function createExactSolver(geometry, { maximumNodes = Infinity, tableBits
   const bounds = new Uint8Array(indexMask + 1);
   const counts = { nodes: 0, hits: 0, stores: 0, collisions: 0, tableBits };
 
-  const order = Int32Array.from(geometry.columnOrder);
   let lowBottom = 0;
   let highBottom = 0;
   for (let column = 0; column < columns; column += 1) {
@@ -239,6 +238,32 @@ export function createExactSolver(geometry, { maximumNodes = Infinity, tableBits
     return (reverseBytes(high) >>> mirrorShift) | (reverseBytes(low) << (32 - mirrorShift));
   }
   const mirrorHigh = (low) => (mirrorShift >= 32 ? 0 : (reverseBytes(low) >>> mirrorShift) | 0);
+
+  // Which drop is tried first changes no value, only how soon it is found. What
+  // decided one position often decides others, so each player has a score for
+  // every cell, and the highest is tried first: the drop that decides takes a
+  // point from each one tried before it. Over the whole catalog that halves the
+  // positions searched; counting the decisions alone does not help at all.
+  const scores = [new Float64Array(64), new Float64Array(64)];
+  // The cell a drop fills, as the number of its bit in the two halves.
+  const cellOf = (column, lowMoves, highMoves) => (column < 4
+    ? 31 - Math.clz32(lowMoves & (255 << (8 * column)))
+    : 63 - Math.clz32(highMoves & (255 << (8 * (column - 4)))));
+
+  // Of some columns, the one whose drop has the highest score.
+  function bestColumn(some, own, lowMoves, highMoves) {
+    let best = 0;
+    let highest = -Infinity;
+    for (let column = 0; column < columns; column += 1) {
+      if ((some & (1 << column)) === 0) continue;
+      const score = own[cellOf(column, lowMoves, highMoves)];
+      if (score > highest) {
+        highest = score;
+        best = column;
+      }
+    }
+    return best;
+  }
 
   function visit() {
     counts.nodes += 1;
@@ -325,18 +350,25 @@ export function createExactSolver(geometry, { maximumNodes = Infinity, tableBits
       if (alpha >= beta) return alpha;
     }
 
-    for (let at = 0; at < columns; at += 1) {
-      const column = order[at];
-      if ((safe & (1 << column)) === 0) continue;
+    const own = scores[moves & 1];
+    let left = safe;
+    while (left !== 0) {
+      const column = bestColumn(left, own, lowMoves, highMoves);
       const low = column < 4 ? lowMoves & (255 << (8 * column)) : 0;
       const high = column < 4 ? 0 : highMoves & (255 << (8 * (column - 4)));
       // `| 0` keeps a draw 0 rather than -0.
       const value = -search(lowOther, highOther, lowMask | low, highMask | high, moves + 1, -beta, -alpha) | 0;
       if (value >= beta) {
+        // `tried` holds the columns tried before this one, a bit for each.
+        for (let tried = safe ^ left; tried !== 0; tried &= tried - 1) {
+          own[cellOf(31 - Math.clz32(tried & -tried), lowMoves, highMoves)] -= 1;
+          own[cellOf(column, lowMoves, highMoves)] += 1;
+        }
         store(index, lowKey, highKey, value, 0);
         return value;
       }
       if (value > alpha) alpha = value;
+      left ^= 1 << column;
     }
     store(index, lowKey, highKey, alpha, 3);
     return alpha;

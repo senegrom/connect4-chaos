@@ -79,12 +79,12 @@ Perfect uses only proved results. The proofs, formats and verification commands 
 | `npm run search:build` | Compile the AI's search from `search/` into `src/search-wasm.js`; needs [Blood](https://blood-lang.org) 0.0.21. |
 | `npm run search:check` | Compile it and compare, as CI does before every release. |
 | `npm run strategy:verify` | Check that the committed standard 6×7 strategy is closed: a legal move for every position it can meet, and no other. |
-| `npm run strategy:prove` | Prove every outcome that strategy stores by exact search, and with them the value of the game, in about four minutes on two cores. |
+| `npm run strategy:prove` | Prove every outcome that strategy stores by exact search, and with them the value of the game, in about two minutes on two cores. |
 | `npm run classic:verify` | Check the native classic solver's root values on small boards, including the published 4×4–4×6 values. |
 | `npm run classic:solve -- --rows R --columns C --connect 4` | Solve one classic board through 7×7 with the native engine; without the flags it solves standard 6×7. |
 | `npm run classic:policy:verify` | Generate and independently replay complete small policy references. |
 | `npm run classic:policy:generate -- --rows R --columns C --connect 4` | Generate both role policies for one classic board; `--rows` and `--columns` are required. |
-| `npm run classic:policy:verify-reference` | Check the committed policy catalog as the release gate does: replay every policy, then pair the roles and compare the published values. It takes about seven minutes on its default two workers (`-- --workers N`). |
+| `npm run classic:policy:verify-reference` | Check the committed policy catalog as the release gate does: replay every policy, then pair the roles and compare the published values. It takes two to five minutes on its default two workers (`-- --workers N`). |
 | `npm run chaos:prefix:verify-reference` | Independently replay and hash-check the committed 16-piece Chaos certificate. |
 | `npm run chaos:prefix:reproduce` | Regenerate the committed Chaos prefix certificates from their rejection seeds and compare the files and summaries with the committed ones; the last yellow segment builds a 57-million-state graph. |
 | `npm run chaos:complete:generate` | Compile the native complete Chaos solver, solve one board, emit and replay both role certificates. |
@@ -147,7 +147,7 @@ The tools a 6×7 Chaos Perfect label would build on - a W/D/L solver for a close
 
 The repository checks tactical play, board transformations, repetition handling, exact table validation, classic strategy closure, variable-board policy replay, hash-verified runtime loading, loopy-game retrograde behaviour, native/JavaScript agreement, binary certificate replay, keyboard/touch interaction and responsive layout.
 
-GitHub Actions runs ordinary CI (Node, browser, native, security, training and network-strength jobs), the replay of the Perfect classic catalog and the replay of the Chaos prefix certificate. Pages deploys only after all of them pass on the same commit. Table generation runs on demand from the command line, so proof jobs remain explicit and their artifacts can be reviewed before promotion.
+GitHub Actions runs ordinary CI (Node, browser, native, security, training and network-strength jobs), the replay of the Perfect classic catalog and the replay of the Chaos prefix certificate. The site is assembled beside them, and Pages deploys it only after all of them pass on the same commit. Table generation runs on demand from the command line, so proof jobs remain explicit and their artifacts can be reviewed before promotion.
 
 ## Licence
 
