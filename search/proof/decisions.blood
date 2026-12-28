@@ -1,0 +1,80 @@
+/// The decisions stored for one side of a board, as src/perfect-chaos-complete.js reads them too: for each position that
+/// side can come to, a move and what the position is worth.
+namespace search.proof
+
+const HEADER: u64 = 24
+const RECORD: u64 = 24
+
+pub struct Decisions {
+    bytes: Vec<u8>
+    rows: u64
+    /// Whether it is the first player's side.
+    first: bool
+    /// The empty board that the round begins on, this way round or on its side, and what it is worth to this side.
+    empty: search.Board
+    root: i8
+    /// The records by how many pieces their boards have.
+    by_pieces: Vec<Vec<u64>>
+}
+
+/// Not such a file, or not of this board.
+@derive(Copy)
+pub struct Unreadable {}
+
+/// Reads the decisions for a board of this size, or for the same one lying on its side.
+pub fn Decisions.read(move bytes: Vec<u8>, r: search.Rules, rows: u64, cols: u64) -> Decisions fails { Unreadable } {
+    if bytes.len() < HEADER || std.bytes.load_u64_le(bytes, 0) != 0x0031_4c55_4643_3443 || bytes[8] != 1 { fail Unreadable {} }
+    let its_rows = bytes[9].to_u64()
+    let its_cols = bytes[10].to_u64()
+    let count = std.bytes.load_u32_le(bytes, 16).to_u64()
+    if !(its_rows == rows && its_cols == cols || its_rows == cols && its_cols == rows) || bytes[11].to_u64() != r.connect
+        || bytes[12] < 1 || bytes[12] > 2 || bytes.len() != HEADER + count * RECORD { fail Unreadable {} }
+    let by_pieces: Vec<Vec<u64>> = []
+    for _ in 0..rows * cols { by_pieces.push([]) }
+    for i in 0..count {
+        let at = HEADER + i * RECORD
+        let pieces = (std.bytes.load_u64_le(bytes, at) | std.bytes.load_u64_le(bytes, at + 8)).popcount()
+        if pieces >= by_pieces.len() { fail Unreadable {} }
+        by_pieces[pieces].push(at)
+    }
+    let empty = search.Board { pieces: [search.NO_CELLS; 2], turned: its_rows != rows }
+    Decisions { rows, first: bytes[12] == 1, empty, root: bytes[13].to_i8(), by_pieces, bytes }
+}
+
+/// How many of the decisions at boards with this many pieces are wrong: at a position that cannot come up or is worth
+/// something else, or with a move that is worth less or is none.
+pub fn Decisions.wrong(d: Decisions, r: search.Rules, pieces: u64, here: Values, next: Values) -> u64 {
+    let wrong: u64 = 0
+    for at in d.by_pieces[pieces] { if !d.is_right(r, at, here, next) { wrong += 1 } }
+    wrong
+}
+
+fn Decisions.is_right(d: Decisions, r: search.Rules, at: u64, here: Values, next: Values) -> bool {
+    // The side to move is always the one that decides, and it is Red here.
+    let mine = search.Cells { low: std.bytes.load_u64_le(d.bytes, at) }
+    let theirs = search.Cells { low: std.bytes.load_u64_le(d.bytes, at + 8) }
+    let board = search.Board { pieces: [mine, theirs], turned: !r.square && d.bytes[at + 16].to_u64() != d.rows }
+    let s = r.shape(board)
+    let occupied = board.occupied()
+    // Every piece lies on the bottom or on another one, and no cell holds two.
+    if d.bytes[at + 16].to_u64() != s.rows || d.bytes[at + 17].to_u64() != s.cols || !mine.and(theirs).is_empty()
+        || !occupied.without(s.cells).is_empty() || !occupied.plus(s.bottoms).and(occupied).is_empty() { return false }
+    let number = here.layer.number(word_of(r, board))
+    if number == NOWHERE { return false }
+
+    let value = d.bytes[at + 20].to_i8()
+    let column = d.bytes[at + 19].to_u64()
+    let worth = match d.bytes[at + 18] {
+        0 => {
+            if column >= s.cols { return false }
+            let cell = r.landing(board).and(s.columns[column])
+            if cell.is_empty() { return false }
+            next.after_drop(r, board, cell)
+        }
+        1 => here.after_turn(r, board, search.FLIP)
+        2 => here.after_turn(r, board, search.CLOCKWISE)
+        3 => here.after_turn(r, board, search.COUNTER_CLOCKWISE)
+        _ => return false
+    }
+    here.of[number.to_u64()] == value && worth == value
+}

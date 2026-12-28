@@ -1,0 +1,106 @@
+/// What the positions of a layer are worth to their player to move, from what those of the next layer are worth.
+///
+/// A position is won if one move wins at once or leads to a lost position, and lost if every move loses at once or leads
+/// to a won one. That is passed on through the layer for as long as it decides anything. What is left is a draw: there the
+/// player can always make a move that does not lose, if need be turns that bring the same positions round again.
+namespace search.proof
+
+pub const LOST: i8 = -1
+pub const DRAWN: i8 = 0
+pub const WON: i8 = 1
+/// Not known yet: with no drop that saves a draw, and with one.
+const OPEN: i8 = 2
+const OPEN_NOT_LOST: i8 = 3
+
+pub struct Values {
+    layer: Layer
+    of: Vec<i8>
+}
+
+/// Those of a full board: there the round is over, and no position is left.
+pub fn Values.none() -> Values { Values { layer: Layer.new(), of: [] } }
+
+/// The value of a position of the layer, whose player to move is Red.
+@inline(always)
+fn Values.at(v: Values, r: search.Rules, board: search.Board) -> i8 { v.of[v.layer.number(word_of(r, board)).to_u64()] }
+
+/// What a drop into this cell is worth to Red, who makes it, by the values of the next layer.
+pub fn Values.after_drop(next: Values, r: search.Rules, board: search.Board, cell: search.Cells) -> i8 {
+    if !r.winning_landings(board, search.RED).and(cell).is_empty() { return WON }
+    let after = board.with(cell, search.RED)
+    if r.is_full(after) { DRAWN } else { -next.at(r, passed(after)) }
+}
+
+/// What a turn of the board is worth to Red, who makes it, by the values of the board's own layer.
+pub fn Values.after_turn(v: Values, r: search.Rules, board: search.Board, action: u64) -> i8 {
+    let turned = r.turn(board, action)
+    match r.turn_ending(turned, search.RED) {
+        .Won => WON
+        .Lost => LOST
+        _ => -v.at(r, passed(turned))
+    }
+}
+
+/// Where the three turns of a position lead: the number of a position, or NOWHERE if that turn loses at once.
+@derive(Copy)
+struct Turns {
+    to: [u32; 3]
+}
+
+pub fn Layer.values(move l: Layer, r: search.Rules, next: Values) -> Values {
+    let of: Vec<i8> = Vec.with_capacity(l.words.len())
+    let turns: Vec<Turns> = Vec.with_capacity(l.words.len())
+    for word in l.words {
+        let board = board_of(r, word)
+        let landing = r.landing(board)
+        let best = LOST
+        for column in r.shape(board).columns {
+            let cell = landing.and(column)
+            if best != WON && !cell.is_empty() { best = std.num.max(best, next.after_drop(r, board, cell)) }
+        }
+        let after = Turns { to: [NOWHERE; 3] }
+        for i in 0..3u64 {
+            let turned = r.turn(board, search.FLIP + i)
+            match r.turn_ending(turned, search.RED) {
+                .Won => best = WON
+                .Lost => {}
+                _ => {
+                    after.to[i] = l.number(word_of(r, passed(turned)))
+                    // Or the layer lacks a position, and this turn would count as lost.
+                    assert after.to[i] != NOWHERE
+                }
+            }
+        }
+        turns.push(after)
+        of.push(if best == WON { WON } else if best == DRAWN { OPEN_NOT_LOST } else { OPEN })
+    }
+
+    let decided = true
+    while decided {
+        decided = false
+        for number in 0..of.len() {
+            if of[number] < OPEN { continue }
+            let wins = false
+            let loses = of[number] == OPEN
+            for to in turns[number].to {
+                if to == NOWHERE { continue }
+                let theirs = of[to.to_u64()]
+                if theirs == LOST { wins = true }
+                if theirs != WON { loses = false }
+            }
+            if wins || loses {
+                of[number] = if wins { WON } else { LOST }
+                decided = true
+            }
+        }
+    }
+    for number in 0..of.len() { if of[number] >= OPEN { of[number] = DRAWN } }
+    Values { layer: l, of }
+}
+
+/// How many positions are lost, drawn and won, and room for two numbers more.
+pub fn Values.counts(v: Values) -> [u64; 5] {
+    let counts: [u64; 5] = [0; 5]
+    for value in v.of { counts[(value + 1).to_u64()] += 1 }
+    counts
+}

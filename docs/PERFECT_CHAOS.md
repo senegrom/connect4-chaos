@@ -91,7 +91,7 @@ checkpoint or hardware fault, not a flaw in the solver: no second
 implementation has solved either board. The 5×7 win no longer rests on it,
 since a strategy that forces it is checked below; the draw on 6×6 does.
 
-Each was produced by ranked retrograde analysis over the mover-relative, mirror-canonical quotient graph — the same model `src/chaos-solver.js` uses for endgames. On 4×4 the two implementations agree exactly on the reachable-state, win, draw and loss counts for both connect lengths, and `tests/perfect-chaos-second-solver.test.js` checks on every run that the second finds each value and move stored in the four 4×4 certificates right, also those that a replay cannot vouch for: the best move after an opponent's mistake. On 4×5 they agree on every sampled position, which is the only check that exercises the rotations that transpose the board.
+Each was produced by ranked retrograde analysis over the mover-relative, mirror-canonical quotient graph — the same model `src/chaos-solver.js` uses for endgames. On 4×4 the two implementations agree exactly on the reachable-state, win, draw and loss counts for both connect lengths, and `tests/perfect-chaos-second-solver.test.js` checks on every run that the second finds each value and move stored in the four 4×4 certificates right, also those that a replay cannot vouch for: the best move after an opponent's mistake. On 4×5, where a rotation transposes the board, they agree on every sampled position, and a [second opinion](#a-second-opinion-on-every-decision) covers every position of all boards with certificates.
 
 Either player can rotate a 4×5 board into a 5×4 one at any time, so a certificate covers rotations into the other orientation during a round, and its records carry their own dimensions. The empty board on its side is a different starting position, though, and no certificate covers a round the human starts there except one solved from it. A board that is not square therefore has two pairs of certificates, one for each side a round may start on, and a round keeps the one of the shape it began on however the board lies later.
 
@@ -166,7 +166,7 @@ This is applied only to drawn positions. A won position keeps the rank-reducing 
 
 On its own a replay proves a lower bound: the policy forces at least its stored root value against every opponent. The first role can prove at most the game value and the second at most its negation, so requiring the two to be exact opposites pins both root values to the game value. The Perfect label on these boards therefore rests on verified ground for the result from the empty board: the AI never does worse than the exact value of the game.
 
-What the replay does not establish is that each stored action is the best one in a position reached after an opponent's mistake. There it confirms only that the stored value is what the policy forces from that position; a weaker action stored with a correspondingly lower value would pass as well. That the policy also collects everything an opponent's mistake gives away rests on the native solver: every stored action and value comes from its exact retrograde analysis, which agrees with `src/chaos-solver.js` on the complete 4×4 graphs and on sampled 4×5 positions, but no second implementation re-solves the positions inside a certificate.
+What the replay does not establish is that each stored action is the best one in a position reached after an opponent's mistake. There it confirms only that the stored value is what the policy forces from that position; a weaker action stored with a correspondingly lower value would pass as well. That the policy also collects everything an opponent's mistake gives away is what the second opinion below shows.
 
 Because the closure covers every opponent continuation, there is no frontier and no handoff: the runtime plays certified moves for the whole game, except for the repetition draw below, and reports zero search nodes. A position the certificate does not cover is a defect, and `src/perfect-chaos-runtime.js` throws rather than reverting to search.
 
@@ -181,6 +181,37 @@ Certified draws and wins stand whatever the history, because repetition only eve
 ```bash
 npm run chaos:complete:verify
 ```
+
+### A second opinion on every decision
+
+`search/proof/` is a program of its own that works out what every position of a board is worth, and then holds each stored decision against that: the stored value has to be the position's, and the stored action has to attain it. On 28 December 2026 it found all 7,337,515 decisions of the 36 certificates right, and on every board as many positions as the native solver:
+
+| Board | Connect | Positions | Won by the player to move | Drawn | Lost | Decisions |
+|---|---:|---:|---:|---:|---:|---:|
+| 4×4 | 3 | 31,523 | 24,888 | 864 | 5,771 | 1,398 |
+| 4×4 | 4 | 239,230 | 97,779 | 110,159 | 31,292 | 26,456 |
+| 4×5 / 5×4 | 3 | 585,418 | 493,924 | 6,959 | 84,535 | 7,444 |
+| 4×5 / 5×4 | 4 | 8,312,306 | 4,448,728 | 2,303,495 | 1,560,083 | 517,111 |
+| 4×5 / 5×4 | 5 | 18,631,592 | 1,697,620 | 16,709,281 | 224,691 | 1,877,625 |
+| 4×6 / 6×4 | 3 | 6,080,450 | 5,404,091 | 35,654 | 640,705 | 15,953 |
+| 4×6 / 6×4 | 4 | 163,155,815 | 102,645,485 | 24,901,891 | 35,608,439 | 3,031,104 |
+| 4×7 / 7×4 | 3 | 73,763,416 | 68,115,332 | 201,109 | 5,446,975 | 39,491 |
+| 5×5 | 3 | 3,017,155 | 2,647,215 | 22,662 | 347,278 | 7,985 |
+| 5×5 | 4 | 98,688,100 | 63,214,620 | 13,811,234 | 21,662,246 | 1,766,618 |
+| 5×6 / 6×5 | 3 | 67,692,003 | 61,621,865 | 297,770 | 5,772,368 | 46,330 |
+
+It looks at each decision by itself: that together they reach every win they promise and do not go round in circles is what the replay above shows.
+
+It shares no code with the native solver that made the certificates: it is written in Blood, and takes drops, turns and lines from the search the page plays with. The model of the game is the same. Both count a position as one with its mirror image and with the one that has the colours swapped, and both take moves that go round in circles for a draw. But it goes another way. A turn never changes the number of pieces, so it solves the positions of one piece count at a time, from the full board back, where the native solver passes results through all positions at once, round after round.
+
+```bash
+mkdir -p generated/layers
+cd search
+blood build search.proof.main --opt 2 -o ../generated/second-opinion
+../generated/second-opinion 4 6 4 ../generated/layers ../data/perfect-chaos-complete/{4x6,6x4}-c4-role{1,2}.bin
+```
+
+The largest board needs less than 2 GB of memory and 1.5 GB of disk space in `generated/layers`. If it is stopped, the same command goes on from there. It is run by hand, and `tests/perfect-chaos-second-solver.test.js` asks for another run when a certificate changes: these were the ones whose digests in the manifest hash to `9ca1de1e9eb8da08`.
 
 ### The first player's win on 5×7
 

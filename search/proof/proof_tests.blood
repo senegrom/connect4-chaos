@@ -1,0 +1,236 @@
+/// The values against those of the search's own endgame solver, decisions that have to be found wrong, and the whole program
+/// on a disk in memory.
+namespace search.proof
+
+fn empty() -> search.Board { search.Board { pieces: [search.NO_CELLS; 2], turned: false } }
+
+/// All layers of a board, from the empty one on.
+fn layers(r: search.Rules, cells: u64) -> Vec<Vec<u64>> {
+    let all: Vec<Vec<u64>> = []
+    let layer = Layer.new()
+    layer.add(word_of(r, empty()))
+    for _ in 0..cells {
+        let next = layer.explore(r)
+        all.push(layer.words.clone())
+        layer = move next
+    }
+    all
+}
+
+/// Looks up four positions of each of the last eleven layers.
+fn assert_values(rows: u64, cols: u64, connect: u64) needs { std.test.Asserts } {
+    let r = search.Rules.new(rows, cols, connect)
+    let all = layers(r, rows * cols)
+    let next = Values.none()
+    let state: u64 = 7
+    for left in 1..=all.len() {
+        let here = Layer.of(all[all.len() - left].clone()).values(r, next)
+        for _ in 0..if left <= 11 { 4u64 } else { 0 } {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            let number = (state >> 33u64) % here.of.len()
+            let position = search.Position { board: board_of(r, here.layer.words[number]), player: search.RED }
+            let solved = search.Solved.of(search.Rules.new(rows, cols, connect), position, 400_000)
+            assert solved is .Some(s) && s.value == here.of[number].to_i32()
+        }
+        next = move here
+    }
+}
+
+test "4x4 connect 4: positions are worth what the endgame solver finds" { assert_values(4, 4, 4) }
+
+test "4x5 connect 3: positions are worth what the endgame solver finds" { assert_values(4, 5, 3) }
+
+test "3x4 connect 3: positions are worth what the endgame solver finds" { assert_values(3, 4, 3) }
+
+test "a word gives back its position, or the mirror image" {
+    let r = search.Rules.new(4, 5, 4)
+    for words in layers(r, 7) {
+        for word in words {
+            let board = board_of(r, word)
+            assert word_of(r, board) == word && board.occupied().count() < 7
+        }
+    }
+}
+
+/// A record as a file of decisions holds it.
+fn put(mut bytes: Vec<u8>, r: search.Rules, board: search.Board, code: u8, column: u8, value: i8) {
+    let s = r.shape(board)
+    bytes.push_u64_le(board.pieces[search.RED].low)
+    bytes.push_u64_le(board.pieces[search.YELLOW].low)
+    for byte in [s.rows.to_u8(), s.cols.to_u8(), code, column, value.to_u8(), 0, 0, 0] { bytes.push(byte) }
+}
+
+fn header(rows: u8, cols: u8, connect: u8, role: u8, root: i8, records: u32) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    bytes.push_u64_le(0x0031_4c55_4643_3443)
+    for byte in [1u8, rows, cols, connect, role, root.to_u8(), 24, 0] { bytes.push(byte) }
+    bytes.push_u32_le(records)
+    bytes.push_u32_le(records)
+    bytes
+}
+
+test "right decisions pass, and one changed in any way does not" {
+    let r = search.Rules.new(4, 5, 3)
+    let all = layers(r, 20)
+    let next = Values.none()
+    let positions: u64 = 0
+    for left in 1..=20u64 {
+        let pieces = 20 - left
+        let here = Layer.of(all[pieces].clone()).values(r, next)
+        for number in 0..std.num.min(here.of.len(), 40) {
+            let board = board_of(r, here.layer.words[number])
+            let s = r.shape(board)
+            let value = here.of[number]
+            let best = LOST
+            for way in 0..8u64 {
+                // Five drops, then the turns.
+                let code: u8 = if way < 5 { 0 } else { (way - 4).to_u8() }
+                let column = if way < 5 { way } else { 0 }
+                let cell = r.landing(board).and(s.columns[column])
+                let can = code > 0 || column < s.cols && !cell.is_empty()
+                let worth = if !can { LOST } else if code > 0 { here.after_turn(r, board, search.FLIP + code.to_u64() - 1) } else { next.after_drop(r, board, cell) }
+                best = std.num.max(best, worth)
+                let good = header(4, 5, 3, 1, 1, 1)
+                put(mut good, r, board, code, column.to_u8(), value)
+                let read = try { Decisions.read(move good, r, 4, 5)? } catch { Unreadable {} => { assert false; return } }
+                assert (read.wrong(r, pieces, here, next) == 0) == (can && worth == value)
+                let other = header(4, 5, 3, 1, 1, 1)
+                put(mut other, r, board, code, column.to_u8(), if value == WON { DRAWN } else { value + 1 })
+                let unlike = try { Decisions.read(move other, r, 4, 5)? } catch { Unreadable {} => { assert false; return } }
+                assert unlike.wrong(r, pieces, here, next) == 1
+            }
+            assert best == value
+        }
+        positions += here.of.len()
+        next = move here
+    }
+    // The native solver has as many.
+    assert positions == 585_418
+}
+
+/// How many decisions the program lets pass, on three rows of three, of all one could name for these pieces: each value
+/// with a drop into each of four columns and with the moves 1 to 4.
+fn passing(mine: u64, theirs: u64, rows: u8, cols: u8) -> u64 fails { std.sys.IoError, Unreadable } {
+    let bytes = header(3, 3, 3, 1, 0, 24)
+    for value in [LOST, DRAWN, WON] {
+        for way in 0..8u8 {
+            bytes.push_u64_le(mine)
+            bytes.push_u64_le(theirs)
+            for byte in [rows, cols, if way < 4 { 0 } else { way - 3 }, if way < 4 { way } else { 0 }, value.to_u8(), 0, 0, 0] { bytes.push(byte) }
+        }
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        std.sys.Fs.write("/side", bytes)?
+        24 - compare(3, 3, 3, "", ["/side"])?
+    }
+}
+
+test "only right decisions at positions that can come up pass" {
+    // The empty board is a draw with any move. Then only the flip wins, one quarter turn draws, and the other one loses. In
+    // the third position a drop or the clockwise turn wins, and the other two lose.
+    assert passing(0, 0, 3, 3)? == 6 && passing(0x161, 0x610, 3, 3)? == 1 && passing(0x025, 0x312, 3, 3)? == 2
+    // A piece in the air, four in a column, one of both players, a line, and boards of other sizes.
+    for board in [(0x002u64, 0x000u64, 3u8, 3u8), (0x005, 0x00a, 3, 3), (0x001, 0x001, 3, 3), (0x111, 0x000, 3, 3), (0x001, 0x000, 4, 3), (0x001, 0x000, 3, 4)] {
+        assert passing(board.0, board.1, board.2, board.3)? == 0
+    }
+}
+
+test "the root of a file is held against its own empty board" {
+    // With two in a line the first player wins on one row of three cells. From the same board on its side it is a draw.
+    let right: [(u8, u8, u8, i8); 4] = [(1, 3, 1, 1), (1, 3, 2, -1), (3, 1, 1, 0), (3, 1, 2, 0)]
+    for changed in 0..=4u64 {
+        provide { std.sys.MemFs, std.sys.Stdio.Null } {
+            let names: Vec<str> = []
+            for i in 0..4u64 {
+                let side = right[i]
+                let root = if i != changed { side.3 } else if side.3 == WON { DRAWN } else { side.3 + 1 }
+                names.push("/side$i")
+                std.sys.Fs.write(names[i], header(side.0, side.1, 2, side.2, root, 0))?
+            }
+            assert compare(1, 3, 2, "", names)? == if changed < 4 { 1 } else { 0 }
+        }
+    }
+}
+
+/// A file with a drop into the middle of one row of three for the player who begins, and what that is said to be worth.
+fn one_decision(value: i8) -> Vec<u8> {
+    let bytes = header(1, 3, 2, 1, 1, 1)
+    put(mut bytes, search.Rules.new(1, 3, 2), empty(), 0, 1, value)
+    bytes
+}
+
+/// A disk that takes so many changes and no more: it is full, or the program is stopped.
+layer Stopping(move changes: u64): std.sys.Fs needs { std.sys.Fs } {
+    let left: std.sync.Atomic<u64> = std.sync.Atomic.new(changes)
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if left.fetch_sub(1, .Relaxed) == 0 {
+            std.sys.Fs.write_all(fd, bytes[..bytes.len() / 2])?
+            fail std.sys.io(.Invalid, "full")
+        }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        if left.fetch_sub(1, .Relaxed) == 0 { fail std.sys.io(.Invalid, "full") }
+        std.sys.Fs.rename(from, to)?
+    }
+    fn remove(path: str) fails { std.sys.IoError } {
+        if left.fetch_sub(1, .Relaxed) == 0 { fail std.sys.io(.Invalid, "full") }
+        std.sys.Fs.remove(path)?
+    }
+    fn remove_tree(path: str) fails { std.sys.IoError } {
+        if left.fetch_sub(1, .Relaxed) == 0 {
+            // Some of it is gone by then.
+            for name in ["1.words", "0.values"] { std.sys.Fs.remove("$path/$name")? }
+            fail std.sys.io(.Invalid, "full")
+        }
+        std.sys.Fs.remove_tree(path)?
+    }
+    ..
+}
+
+test "stopped at any moment it goes on to the same answer, and nobody else takes what it left" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("/wrong", one_decision(DRAWN))?
+        std.sys.Fs.write("/right", one_decision(WON))?
+        let files = ["/wrong", "/right"]
+        assert compare(1, 3, 2, "", files)? == 1
+        let answer = std.sys.Stdio.Capture.stdout_text()?
+        assert answer.starts_with("1x3 connect 2: 15 positions, 8 won, 6 drawn, 1 lost, the empty board 1; 2 decisions in 2 files, 1 wrong")
+        let on_its_side = answer.replace("1x3", "3x1").replace("board 1", "board 0")
+        let changes: u64 = 0
+        let stopped = true
+        while stopped {
+            stopped = try {
+                provide { Stopping(changes) } { let _ = compare(1, 3, 2, "", files)? }
+                false
+            } catch {
+                std.sys.IoError { .. } => true
+                Unreadable {} => false
+            }
+            // One file less, and the board on its side.
+            assert compare(1, 3, 2, "", ["/right"])? == 0
+            assert compare(3, 1, 2, "", files)? == 1
+            assert std.sys.Stdio.Capture.stdout_text()?.ends_with(on_its_side)
+            if stopped { assert compare(1, 3, 2, "", files)? == 1 }
+            assert std.sys.Stdio.Capture.stdout_text()?.ends_with(answer) == stopped
+            assert std.sys.Fs.list("/")?.len() == 2
+            changes += 1
+        }
+        // Three layers and their values are written, the values are removed, and then the folder.
+        assert changes == 3 * (2 + 2) + 3 + 1 + 1
+    }
+}
+
+test "the exit status says whether a decision is wrong" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Env.Test } {
+        std.sys.Fs.write("/right", one_decision(WON))?
+        std.sys.Fs.write("/wrong", one_decision(DRAWN))?
+        std.sys.Fs.write("/other", header(1, 3, 3, 1, 0, 0))?
+        for run in [("/right", 0u8), ("/wrong", 1), ("/none", 2), ("/other", 4)] {
+            std.sys.Env.Test.clear_args()
+            for word in ["1", "3", "2", ""] { std.sys.Env.Test.push_arg(word) }
+            std.sys.Env.Test.push_arg(run.0)
+            assert main() == run.1
+        }
+    }
+}
