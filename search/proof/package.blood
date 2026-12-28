@@ -1,0 +1,6 @@
+/// A program of its own beside the search, for a second opinion on every decision stored for Perfect Chaos.
+Package {
+    name: "search.proof"
+    entry: "search.proof.main"
+    deps: [Dep { name: "search" }]
+}

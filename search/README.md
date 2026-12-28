@@ -16,6 +16,7 @@ the last safety check of a move stay in JavaScript (`src/ai.js`, `src/ai-worker.
 | `exact.blood` | the exact search of classic positions |
 | `graph.blood` | Chaos as a finite graph: the exact endgame, and bounds from looking some drops ahead |
 | `web/` | the calls the page makes |
+| `proof/` | a program of its own: a second opinion on every decision stored for Perfect in Chaos ([what it found](../docs/PERFECT_CHAOS.md#a-second-opinion-on-every-decision)) |
 
 ## Changing it
 

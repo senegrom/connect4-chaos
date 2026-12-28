@@ -1,0 +1,110 @@
+/// The positions of a Chaos round with one number of pieces, a layer. A turn of the board moves the pieces and adds none,
+/// so turns stay in a layer, and a drop leads to the next one.
+///
+/// A position counts as one with its mirror image, and with the one that has the colours and the player to move swapped.
+/// So each is kept once, as a word: the player to move is Red, and of it and its mirror image the smaller word counts.
+namespace search.proof
+
+pub struct Layer {
+    words: Vec<u64>
+    /// A position's number plus one, at the place its word hashes to or behind it. 0 is a free place.
+    places: Vec<u32>
+    shift: u64
+}
+
+/// The number of a position that is not in the layer.
+pub const NOWHERE: u32 = 0xffff_ffff
+
+pub fn Layer.new() -> Layer { Layer.of([]) }
+
+pub fn Layer.of(move words: Vec<u64>) -> Layer {
+    let layer = Layer { words, places: [], shift: 0 }
+    layer.lay_out()
+    layer
+}
+
+/// Makes room for twice as many positions as there are, or more, and puts all in their places.
+fn Layer.lay_out(mut l: Layer) {
+    let size: u64 = 4_096
+    while size < 3 * l.words.len() { size *= 2 }
+    l.places = []
+    l.places = Vec.filled(size, 0)
+    l.shift = size.leading_zeros() + 1
+    for number in 0..l.words.len() {
+        let at = l.place(l.words[number])
+        l.places[at] = number.to_u32() + 1
+    }
+}
+
+/// The place of a position, or the free one it would take.
+@inline(always)
+@overflow(wrap)
+fn Layer.place(l: Layer, word: u64) -> u64 {
+    let at = word * 0x9e37_79b9_7f4a_7c15 >> l.shift
+    while l.places[at] != 0 && l.words[(l.places[at] - 1).to_u64()] != word { at = at + 1 & l.places.len() - 1 }
+    at
+}
+
+pub fn Layer.number(l: Layer, word: u64) -> u32 { l.places[l.place(word)].wrapping_sub(1) }
+
+pub fn Layer.add(mut l: Layer, word: u64) {
+    let at = l.place(word)
+    if l.places[at] != 0 { return }
+    l.words.push(word)
+    l.places[at] = l.words.len().to_u32()
+    if 3 * l.words.len() > 2 * l.places.len() { l.lay_out() }
+}
+
+/// The word of a position whose player to move is Red.
+@inline(always)
+pub fn word_of(r: search.Rules, board: search.Board) -> u64 {
+    let key = r.key(search.Position { board, player: search.RED })
+    let mirrored = r.mirrored(board.lie(), key)
+    std.num.min(key.low | key.high, mirrored.low | mirrored.high)
+}
+
+/// The position of a word. Each column holds Yellow's pieces and, above the topmost piece, one bit more.
+pub fn board_of(r: search.Rules, word: u64) -> search.Board {
+    let board = search.Board { pieces: [search.NO_CELLS; 2], turned: word >> 63u64 == 1 }
+    let s = r.shape(board)
+    for column in 0..s.cols {
+        let from = column * s.stride
+        let bits = word >> from & (1u64 << s.stride) - 1
+        let above = 1u64 << (63 - bits.leading_zeros())
+        board.pieces[search.YELLOW].low = board.pieces[search.YELLOW].low | (bits ^ above) << from
+        board.pieces[search.RED].low = board.pieces[search.RED].low | (above - 1 & ~bits) << from
+    }
+    board
+}
+
+/// The position after Red's move, as the other player sees it: with the colours swapped.
+@inline(always)
+pub fn passed(board: search.Board) -> search.Board {
+    search.Board { pieces: [board.pieces[search.YELLOW], board.pieces[search.RED]], turned: board.turned }
+}
+
+/// Adds the positions that turns of the board lead to, and returns the next layer: all that drops lead to from here. A
+/// round that is over has no position.
+pub fn Layer.explore(mut l: Layer, r: search.Rules) -> Layer {
+    let number: u64 = 0
+    while number < l.words.len() {
+        let board = board_of(r, l.words[number])
+        for action in search.FLIP..search.NO_ACTION {
+            let turned = r.turn(board, action)
+            if r.turn_ending(turned, search.RED) == .Open { l.add(word_of(r, passed(turned))) }
+        }
+        number += 1
+    }
+    let next = Layer.new()
+    for word in l.words {
+        let board = board_of(r, word)
+        let goes_on = r.landing(board).without(r.winning_landings(board, search.RED))
+        for column in r.shape(board).columns {
+            let cell = goes_on.and(column)
+            if cell.is_empty() { continue }
+            let after = board.with(cell, search.RED)
+            if !r.is_full(after) { next.add(word_of(r, passed(after))) }
+        }
+    }
+    next
+}

@@ -28,8 +28,8 @@ import { requireValues } from './option-values.mjs';
 // A replay alone proves a lower bound: the policy forces at least its root
 // value. The role pair makes the root values exact. It does not show that a
 // stored move is the best one after an opponent's mistake: there a stored
-// value is only checked to equal what the policy forces, so optimality away
-// from the root rests on the native solver's values.
+// value is only checked to equal what the policy forces. That it is what the
+// position is worth has been found by a second solver, search/proof/.
 
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';

@@ -1,0 +1,163 @@
+/// Works out what every position of a Chaos board is worth, and compares every stored decision with it:
+///
+///     proof ROWS COLUMNS CONNECT FOLDER FILE ...
+///
+/// The files are those of data/perfect-chaos-complete for this board, and for the same board on its side. Only two layers
+/// are in memory at a time, the others are in the folder: 1.5 GB for the largest board. The same command goes on
+/// where the last one was stopped, and at the end nothing of it is left there.
+namespace search.proof
+
+const PIECE: u64 = 8_388_608
+
+/// What a layer came to: how many positions are lost, drawn and won, and how many decisions there were and were wrong.
+const NUMBERS: u64 = 5
+
+/// Gives a file its name only when all of it is there and on the disk, or a power cut could leave zeros in it.
+fn write_file(path: str, numbers: [u64], more: [i8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    {
+        let out = std.sys.Fs.open("$path.part", .ReadWriteCreateTrunc)?
+        defer std.sys.Fs.close_quiet(move out)
+        let piece: Vec<u8> = Vec.with_capacity(PIECE)
+        for number in numbers {
+            piece.push_u64_le(number)
+            if piece.len() == PIECE {
+                std.sys.Fs.write_all(out, piece)?
+                piece.clear()
+            }
+        }
+        for value in more {
+            piece.push(value.to_u8())
+            if piece.len() == PIECE {
+                std.sys.Fs.write_all(out, piece)?
+                piece.clear()
+            }
+        }
+        std.sys.Fs.write_all(out, piece)?
+        std.sys.Fs.sync(out, .Stable)?
+    }
+    std.sys.Fs.rename("$path.part", path)?
+}
+
+fn take_values(bytes: [u8], from: u64, mut values: Vec<i8>) { for i in from..bytes.len() { values.push(bytes[i].to_i8()) } }
+
+/// Reads so many numbers, and what comes after them as values.
+fn read_file(path: str, count: u64) -> (Vec<u64>, Vec<i8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    let size = std.sys.Fs.size(file)?
+    let numbers: Vec<u64> = Vec.with_capacity(count)
+    let values: Vec<i8> = Vec.with_capacity(size - 8 * count)
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    let at: u64 = 0
+    while at < size {
+        piece.clear()
+        let read = std.sys.Fs.read_at(file, at, PIECE, mut piece)?
+        let from: u64 = 0
+        while from < read && numbers.len() < count {
+            numbers.push(std.bytes.load_u64_le(piece, from))
+            from += 8
+        }
+        take_values(piece, from, mut values)
+        at += read
+    }
+    (numbers, values)
+}
+
+fn read_layer(path: str) -> Layer needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (words, _) = read_file(path, std.sys.Fs.stat(path)?.len / 8)?
+    Layer.of(move words)
+}
+
+/// Finds the positions of every layer that is not in the folder yet.
+fn explore(r: search.Rules, folder: str, empty: u64, cells: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let done: u64 = 0
+    while done < cells && std.sys.Fs.exists("$folder/$done.words")? { done += 1 }
+    if done == cells { return }
+    let layer = Layer.new()
+    if done == 0 { layer.add(empty) } else {
+        let last = read_layer("$folder/${done - 1}.words")?
+        layer = last.explore(r)
+    }
+    for pieces in done..cells {
+        // Without turns yet, which explore adds.
+        let next = layer.explore(r)
+        write_file("$folder/$pieces.words", layer.words, [])?
+        std.sys.Stdio.eprintln("$pieces pieces: ${layer.words.len()} positions")
+        layer = move next
+    }
+}
+
+/// Returns how many decisions are wrong.
+fn compare(rows: u64, cols: u64, connect: u64, place: str, files: [str]) -> u64
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Unreadable } {
+    let r = search.Rules.new(rows, cols, connect)
+    // A position has to fit into one word, see word_of.
+    for s in r.shapes { assert s.cols * s.stride <= 62 }
+    let sides: Vec<Decisions> = []
+    // This board with these decisions has a folder of its own in there, so that nothing is taken over from another run.
+    let run = rows << 16u64 | cols << 8u64 | connect
+    for file in files {
+        let bytes = std.sys.Fs.read(file)?
+        run = std.hash.xxh64(bytes, run)
+        sides.push(Decisions.read(move bytes, r, rows, cols)?)
+    }
+    let folder = "$place/$run"
+    std.sys.Fs.make_dir_all(folder)?
+    let cells = rows * cols
+    let empty = search.Board { pieces: [search.NO_CELLS; 2], turned: false }
+
+    // The layers from here on have their values.
+    let valued = cells
+    while valued > 0 && std.sys.Fs.exists("$folder/${valued - 1}.values")? { valued -= 1 }
+    if valued == cells { explore(r, folder, word_of(r, empty), cells)? }
+    let next = Values.none()
+    if valued < cells {
+        let (_, of) = read_file("$folder/$valued.values", NUMBERS)?
+        next = Values { layer: read_layer("$folder/$valued.words")?, of }
+    }
+    for left in 1..=valued {
+        let pieces = valued - left
+        let here = read_layer("$folder/$pieces.words")?.values(r, next)
+        let numbers = here.counts()
+        for side in sides {
+            numbers[3] += side.by_pieces[pieces].len()
+            numbers[4] += side.wrong(r, pieces, here, next)
+        }
+        write_file("$folder/$pieces.values", numbers, here.of)?
+        std.sys.Stdio.eprintln("$pieces pieces: ${numbers[0]} lost, ${numbers[1]} drawn, ${numbers[2]} won; ${numbers[3]} decisions, ${numbers[4]} wrong")
+        next = move here
+    }
+
+    let all: [u64; 5] = [0; 5]
+    for pieces in 0..cells {
+        let (numbers, _) = read_file("$folder/$pieces.values", NUMBERS)?
+        for i in 0..NUMBERS { all[i] += numbers[i] }
+    }
+    for side in sides {
+        let root = next.at(r, side.empty)
+        if side.root != if side.first { root } else { -root } { all[4] += 1 }
+    }
+    std.sys.Stdio.write_out("${rows}x$cols connect $connect: ${all[0] + all[1] + all[2]} positions, ${all[2]} won, ${all[1]} drawn, ${all[0]} lost, the empty board ${next.at(r, empty)}; ${all[3]} decisions in ${sides.len()} files, ${all[4]} wrong\n")?
+    // First the values: a stop after that leaves nothing but layers, like one while they are being found.
+    for pieces in 0..cells { std.sys.Fs.remove("$folder/$pieces.values")? }
+    std.sys.Fs.remove_tree(folder)?
+    all[4]
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        let args = std.os.args()
+        let rows = std.num.parse_u64(args[0])?
+        let cols = std.num.parse_u64(args[1])?
+        let connect = std.num.parse_u64(args[2])?
+        if compare(rows, cols, connect, args[3], args[4..])? == 0 { 0 } else { 1 }
+    } catch {
+        std.Malformed { .. } => 3
+        std.Overflow { .. } => 3
+        Unreadable {} => 4
+        e => {
+            std.sys.Stdio.eprintln("$e")
+            2
+        }
+    }
+}
